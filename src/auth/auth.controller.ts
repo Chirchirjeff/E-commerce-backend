@@ -18,6 +18,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
+import { Throttle, SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
@@ -30,11 +31,13 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   /**
-   * Admin login — public, no token required
+   * Admin login — public, no token required.
+   * Stricter throttle: 5 attempts per 60 s, 15 per hour.
    */
   @Post('admin/login')
   @SkipGuard()
   @HttpCode(HttpStatus.OK)
+  @Throttle({ burst: { ttl: 60_000, limit: 5 }, hourly: { ttl: 3_600_000, limit: 15 } })
   async adminLogin(@Body() body: { email: string; password: string }) {
     return this.authService.adminLogin(body.email, body.password);
   }
@@ -54,6 +57,7 @@ export class AuthController {
   @Post('login')
   @SkipGuard()
   @HttpCode(HttpStatus.OK)
+  @Throttle({ burst: { ttl: 60_000, limit: 8 }, hourly: { ttl: 3_600_000, limit: 25 } })
   async sellerLogin(@Body() body: { email: string; password: string }) {
     return this.authService.sellerLogin(body.email, body.password);
   }
@@ -67,6 +71,7 @@ export class AuthController {
   @Post('buyer/login')
   @SkipGuard()
   @HttpCode(HttpStatus.OK)
+  @Throttle({ burst: { ttl: 60_000, limit: 8 }, hourly: { ttl: 3_600_000, limit: 25 } })
   async beginBuyerLogin(@Body() body: { email: string; password: string }) {
     return this.authService.beginBuyerLogin(body);
   }
@@ -104,9 +109,7 @@ export class AuthController {
     return this.authService.confirmPasswordReset(body ?? ({} as any));
   }
 
-  /**
-   * Get current seller profile — protected
-   */
+  /** Get current seller profile — protected */
   @Get('me')
   async getSellerProfile(@Req() req: any) {
     return this.authService.getSellerProfile(req.user.id);
@@ -188,8 +191,7 @@ export class AuthController {
 
   /**
    * POST /auth/google/mobile
-   * Called by the Mall React Native app. The app signs in with Google natively
-   * and POSTs the resulting idToken here for verification. Returns a JWT.
+   * Called by the Mall React Native app after native Google sign-in.
    */
   @Post('google/mobile')
   @SkipGuard()
@@ -203,11 +205,11 @@ export class AuthController {
 
   /**
    * GET /auth/google?app=seller|buyer
-   * Initiates the Google OAuth redirect. The `app` param is forwarded as the
-   * OAuth `state` so the callback knows which frontend to redirect to.
+   * Initiates the Google OAuth redirect.
    */
   @Get('google')
   @SkipGuard()
+  @SkipThrottle()
   googleAuth(@Query('app') app: string, @Req() req: any, @Res() res: Response) {
     const state = app === 'seller' ? 'seller' : 'buyer';
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -221,22 +223,18 @@ export class AuthController {
 
   /**
    * GET /auth/google/callback
-   * Google redirects here. Passport validates the code, GoogleStrategy calls
-   * googleOAuthLogin(), the result sits on req.user. We then redirect the
-   * browser to the right frontend with ?token=<jwt>.
+   * Google redirects here after the user approves.
    */
   @Get('google/callback')
   @SkipGuard()
+  @SkipThrottle()
   @UseGuards(AuthGuard('google'))
   async googleAuthCallback(
     @Req() req: any,
     @Query('state') state: string,
     @Res() res: Response,
   ) {
-    const { access_token } = req.user as {
-      access_token: string;
-      isNewUser: boolean;
-    };
+    const { access_token } = req.user as { access_token: string; isNewUser: boolean };
 
     const isSeller = state === 'seller';
     const baseUrl = isSeller
@@ -248,11 +246,10 @@ export class AuthController {
     );
   }
 
-  /**
-   * GET /auth/admin/me — protected
-   */
+  /** GET /auth/admin/me — protected, skip throttle (not a login endpoint) */
   @Get('admin/me')
   @UseGuards(JwtAuthGuard)
+  @SkipThrottle()
   async getAdminProfile(@Req() req: any) {
     return this.authService.getAdminProfile(req.user.sub);
   }

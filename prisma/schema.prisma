@@ -23,10 +23,14 @@ model Admin {
   name        String
   roleId      String
   role        Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  isActive    Boolean   @default(true)
-  lastLoginAt DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  isActive      Boolean   @default(true)
+  lastLoginAt   DateTime?
+  /// Cumulative failed password attempts since last successful login (never resets on wrong guess, only on success)
+  loginAttempts Int       @default(0)
+  /// When set, all login attempts are rejected until this timestamp passes
+  lockedUntil   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   // KYC Reviews
   kycReviews KYCReview[]
@@ -104,6 +108,10 @@ model User {
   googleId  String?  @unique
   // Buyers must verify their email before they can place and view orders.
   emailVerifiedAt DateTime?
+  /// Cumulative failed password attempts since last successful login (resets on success)
+  loginAttempts Int       @default(0)
+  /// When set, all login attempts are rejected until this timestamp passes
+  lockedUntil   DateTime?
   shops     Shop[]
   orders    Order[]
   addresses BuyerAddress[]
@@ -114,6 +122,7 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@index([email])
   @@map("users")
 }
 

@@ -89,16 +89,30 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       }
     }
 
-    // Send response
+    // Send response — pass through any structured extra fields (e.g. retryAfterSeconds
+    // from the lockout service) so frontends can render countdown timers.
+    const exceptionExtra: Record<string, unknown> = {};
+    if (exception instanceof HttpException) {
+      const raw = exception.getResponse();
+      if (typeof raw === 'object' && raw !== null) {
+        const { statusCode: _s, message: _m, ...rest } = raw as Record<string, unknown>;
+        Object.assign(exceptionExtra, rest);
+      }
+    }
+
     response.status(status).json({
       statusCode: status,
       timestamp: new Date().toISOString(),
       path: request.url,
       message: messages,
+      ...exceptionExtra,
     });
   }
 
   private toPublicMessage(message: string, status: number) {
+    // Never rewrite a lockout message — it carries user-facing retry timing.
+    if (/locked|try again in/i.test(message)) return message;
+
     if (
       /prisma|database|constraint|stack|exception|query|syntax|json|expected property|invalid `|public\./i.test(
         message,

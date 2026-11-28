@@ -17,6 +17,7 @@ import {
   uploadAvatarToCloudinary,
 } from '../lib/cloudinary';
 import { normalizeUsername, usernameBase, usernameProblem } from './username';
+import { LockoutService } from './lockout.service';
 
 /** Fields every client reads for the signed-in account. */
 const ACCOUNT_SELECT = {
@@ -49,6 +50,7 @@ export class AuthService {
     private prisma: PrismaService,
     private jwtService: JwtService,
     private emailService: EmailService,
+    private lockout: LockoutService,
   ) {}
 
   // ========================================
@@ -78,6 +80,7 @@ export class AuthService {
       },
     });
 
+    // Generic error — never reveal whether the email exists
     if (!admin) {
       throw new UnauthorizedException('Invalid email or password');
     }
@@ -86,11 +89,19 @@ export class AuthService {
       throw new ForbiddenException('Your account has been deactivated');
     }
 
+    // ── Lockout check (server-side, cannot be bypassed client-side) ────────
+    await this.lockout.checkAdminLockout(admin.id);
+
     // Check password
     const isPasswordValid = await bcrypt.compare(password, admin.password);
     if (!isPasswordValid) {
+      // Record the failure — may lock the account for future requests
+      await this.lockout.recordAdminFailure(admin.id);
       throw new UnauthorizedException('Invalid email or password');
     }
+
+    // Success — reset counter and clear any lock
+    await this.lockout.recordAdminSuccess(admin.id);
 
     // Update last login
     await this.prisma.client.admin.update({
@@ -205,10 +216,18 @@ export class AuthService {
         'This account uses Google sign-in. Please continue with Google.',
       );
     }
+
+    // ── Lockout check ───────────────────────────────────────────────────────
+    await this.lockout.checkUserLockout(user.id);
+
     const isPasswordValid = await bcrypt.compare(password, user.password);
     if (!isPasswordValid) {
+      await this.lockout.recordUserFailure(user.id);
       throw new UnauthorizedException('Invalid email or password');
     }
+
+    // Success — reset counter and clear any lock
+    await this.lockout.recordUserSuccess(user.id);
 
     // Fire-and-forget login alert — never blocks the response.
     void this.emailService.sendLoginAlertEmail({
@@ -272,9 +291,18 @@ export class AuthService {
         'This account uses Google sign-in. Please continue with Google.',
       );
     }
+
+    // ── Lockout check ───────────────────────────────────────────────────────
+    await this.lockout.checkUserLockout(user.id);
+
     if (!(await bcrypt.compare(password, user.password))) {
+      await this.lockout.recordUserFailure(user.id);
       throw new UnauthorizedException('Invalid email or password');
     }
+
+    // Success — reset counter and clear any lock
+    await this.lockout.recordUserSuccess(user.id);
+
     await this.issueBuyerCode(user.id, user.email, user.name, user.emailVerifiedAt ? 'LOGIN' : 'VERIFY_EMAIL');
     return { verificationRequired: true, email: user.email, purpose: user.emailVerifiedAt ? 'LOGIN' : 'VERIFY_EMAIL' };
   }

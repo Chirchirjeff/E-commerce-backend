@@ -1,4 +1,4 @@
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 
 interface KycStatusEmail {
@@ -96,9 +96,20 @@ function escapeHtml(value: string): string {
 
 /** Sends transactional email without allowing delivery failures to undo KYC decisions. */
 @Injectable()
-export class EmailService {
+export class EmailService implements OnModuleInit {
   private readonly logger = new Logger(EmailService.name);
   private transporter: nodemailer.Transporter | null = null;
+
+  /** Eagerly create the SMTP transport at module startup so the first
+   *  post-login alert email does not pay the connection-setup cost. */
+  onModuleInit() {
+    try {
+      this.getTransporter();
+    } catch {
+      // SMTP env vars may not be set in test environments — log and continue.
+      this.logger.warn('SMTP transport could not be initialised at startup; emails will be retried on first send.');
+    }
+  }
 
   private getTransporter(): nodemailer.Transporter {
     if (this.transporter) return this.transporter;

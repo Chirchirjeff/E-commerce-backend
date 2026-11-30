@@ -42,6 +42,30 @@ export class AuthController {
     return this.authService.adminLogin(body.email, body.password);
   }
 
+  // ── Admin password reset ─────────────────────────────────────────────────
+
+  @Post('admin/password-reset/request')
+  @SkipGuard()
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ burst: { ttl: 60_000, limit: 5 }, hourly: { ttl: 3_600_000, limit: 10 } })
+  async requestAdminPasswordReset(@Body() body: { email: string }) {
+    return this.authService.requestAdminPasswordReset(body?.email);
+  }
+
+  @Post('admin/password-reset/verify')
+  @SkipGuard()
+  @HttpCode(HttpStatus.OK)
+  async verifyAdminPasswordResetCode(@Body() body: { email: string; code: string }) {
+    return this.authService.verifyAdminPasswordResetCode(body?.email, body?.code);
+  }
+
+  @Post('admin/password-reset/confirm')
+  @SkipGuard()
+  @HttpCode(HttpStatus.OK)
+  async confirmAdminPasswordReset(@Body() body: { email: string; code: string; password: string }) {
+    return this.authService.confirmAdminPasswordReset(body ?? ({} as any));
+  }
+
   /**
    * Seller registration — public, no token required
    */

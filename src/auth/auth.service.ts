@@ -580,6 +580,125 @@ export class AuthService {
     };
   }
 
+  // ========================================
+  // ADMIN PASSWORD RESET
+  // ========================================
+
+  private readonly ADMIN_RESET_TTL_MS = 15 * 60 * 1000;
+  private readonly ADMIN_RESET_RESEND_MS = 60 * 1000;
+
+  async requestAdminPasswordReset(rawEmail: string) {
+    const email = String(rawEmail ?? '').trim().toLowerCase();
+    // Always return the same response to prevent email enumeration.
+    const confirmation = {
+      message: 'If an admin account exists for this email address, we sent it a 6-digit reset code.',
+      expiresInSeconds: this.ADMIN_RESET_TTL_MS / 1000,
+    };
+    if (!email || !email.includes('@')) return confirmation;
+
+    const admin = await this.prisma.client.admin.findUnique({ where: { email } });
+    if (!admin) return confirmation;
+
+    // Suppress resends within the cool-down window.
+    const recent = await this.prisma.client.adminPasswordResetCode.findFirst({
+      where: {
+        adminId: admin.id,
+        createdAt: { gt: new Date(Date.now() - this.ADMIN_RESET_RESEND_MS) },
+      },
+      select: { id: true },
+    });
+    if (recent) return confirmation;
+
+    const code = crypto.randomInt(100000, 1_000_000).toString();
+    // Invalidate any prior unused codes.
+    await this.prisma.client.adminPasswordResetCode.updateMany({
+      where: { adminId: admin.id, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    const row = await this.prisma.client.adminPasswordResetCode.create({
+      data: {
+        adminId: admin.id,
+        codeHash: this.hashCode(code),
+        expiresAt: new Date(Date.now() + this.ADMIN_RESET_TTL_MS),
+      },
+    });
+    try {
+      await this.emailService.sendPasswordResetCodeEmail({
+        recipientEmail: admin.email,
+        recipientName: admin.name,
+        code,
+      });
+    } catch (error) {
+      await this.prisma.client.adminPasswordResetCode.delete({ where: { id: row.id } });
+      throw error;
+    }
+    return confirmation;
+  }
+
+  async verifyAdminPasswordResetCode(rawEmail: string, rawCode: string) {
+    await this.findAdminPasswordResetCode(rawEmail, rawCode);
+    return { valid: true };
+  }
+
+  async confirmAdminPasswordReset(body: { email: string; code: string; password: string }) {
+    const password = String(body.password ?? '');
+    if (password.length < 8) throw new BadRequestException('Password must be at least 8 characters');
+
+    const reset = await this.findAdminPasswordResetCode(body.email ?? '', body.code ?? '');
+
+    const admin = await this.prisma.client.admin.findUnique({ where: { id: reset.adminId } });
+    if (!admin) throw new BadRequestException('The reset code is invalid or has expired');
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    await this.prisma.client.$transaction([
+      this.prisma.client.admin.update({
+        where: { id: admin.id },
+        data: { password: hashedPassword, loginAttempts: 0, lockedUntil: null },
+      }),
+      this.prisma.client.adminPasswordResetCode.update({
+        where: { id: reset.id },
+        data: { usedAt: new Date() },
+      }),
+    ]);
+    return { message: 'Your password has been changed.' };
+  }
+
+  private async findAdminPasswordResetCode(rawEmail: string, rawCode: string) {
+    const email = String(rawEmail ?? '').trim().toLowerCase();
+    const code = String(rawCode ?? '').trim();
+    const invalid = new BadRequestException('The reset code is invalid or has expired');
+    if (!email) throw invalid;
+
+    const admin = await this.prisma.client.admin.findUnique({ where: { email }, select: { id: true } });
+    if (!admin) throw invalid;
+
+    const row = await this.prisma.client.adminPasswordResetCode.findFirst({
+      where: { adminId: admin.id, usedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!row) throw invalid;
+
+    // Constant-time code check with attempt counting.
+    const ok =
+      /^\d{6}$/.test(code) &&
+      crypto.timingSafeEqual(Buffer.from(row.codeHash), Buffer.from(this.hashCode(code)));
+    if (!ok) {
+      const updated = await this.prisma.client.adminPasswordResetCode.update({
+        where: { id: row.id },
+        data: { attempts: { increment: 1 } },
+        select: { attempts: true },
+      });
+      if (updated.attempts >= MAX_CODE_ATTEMPTS) {
+        await this.prisma.client.adminPasswordResetCode.update({
+          where: { id: row.id },
+          data: { usedAt: new Date() },
+        });
+      }
+      throw invalid;
+    }
+    return row;
+  }
+
   private async findPasswordResetCode(rawEmail: string, rawCode: string) {
     const email = String(rawEmail ?? '').trim().toLowerCase();
     const code = String(rawCode ?? '').trim();

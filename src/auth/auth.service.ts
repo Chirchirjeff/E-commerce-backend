@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
+  ServiceUnavailableException,
   UnauthorizedException,
   ForbiddenException,
   NotFoundException,
@@ -513,12 +515,22 @@ export class AuthService {
     try {
       await this.emailService.sendPasswordResetCodeEmail({
         recipientEmail: user.email,
-        recipientName: user.name,
+        // Guard against legacy rows where name may be null/undefined.
+        recipientName: user.name || user.email,
         code,
       });
     } catch (error) {
-      await this.prisma.client.authVerificationCode.delete({ where: { id: row.id } });
-      throw error;
+      // Roll back the code row so the next request isn't blocked by the
+      // resend cooldown when the previous attempt never actually sent.
+      await this.prisma.client.authVerificationCode.delete({ where: { id: row.id } }).catch(() => {});
+      // Re-throw HttpExceptions (e.g. ServiceUnavailableException from the
+      // mailer) as-is so the client gets a clear 503 message instead of a
+      // generic 500. Plain errors (SMTP config missing on the server) also
+      // become a tidy 503.
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException(
+        'We could not send a password-reset email. Please check your SMTP configuration and try again.',
+      );
     }
     return confirmation;
   }

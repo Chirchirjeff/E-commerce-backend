@@ -61,6 +61,14 @@ interface SellerNoticeEmail {
   paragraphs: string[];
 }
 
+interface LoginOtpEmail {
+  recipientEmail: string;
+  recipientName: string;
+  code: string;
+  /** 'seller' | 'admin' — drives subject line and copy */
+  userType: 'seller' | 'admin';
+}
+
 interface LoginAlertEmail {
   recipientEmail: string;
   recipientName: string;
@@ -390,6 +398,30 @@ export class EmailService implements OnModuleInit {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error(`Seller notice email failed (${email.subject}): ${message}`);
+    }
+  }
+
+  /**
+   * Login OTP email for sellers and admins.
+   * Throws ServiceUnavailableException if delivery fails — the login cannot
+   * complete without the OTP reaching the user.
+   */
+  async sendLoginOtpEmail(email: LoginOtpEmail): Promise<void> {
+    const label = email.userType === 'admin' ? 'admin' : 'seller';
+    const name = escapeHtml(email.recipientName);
+    const body = `<p>Your one-time sign-in code for your Quzaurban ${label} account is below. It expires in <strong>10 minutes</strong> and can only be used once.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#f7f5ff;color:#542da6;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${escapeHtml(email.code)}</p><p><strong>Never share this code.</strong> Quzaurban staff will never ask for it. If you did not try to sign in, change your password immediately.</p>`;
+    try {
+      await this.send({
+        to: email.recipientEmail,
+        subject: `${email.code} — your Quzaurban sign-in code`,
+        html: this.sellerLayout('Sign in to Quzaurban', email.recipientName, body),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Login OTP email failed for ${label} ${name}: ${message}`);
+      throw new ServiceUnavailableException(
+        'We could not send your sign-in code. Please check your email address and try again.',
+      );
     }
   }
 

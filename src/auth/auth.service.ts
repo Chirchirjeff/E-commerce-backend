@@ -116,16 +116,61 @@ export class AuthService {
       (rp) => rp.permission.name,
     );
 
-    // Generate token
-    const payload = { 
-      sub: admin.id, 
-      email: admin.email, 
+    // Issue a login OTP — the JWT is not returned until the code is verified.
+    await this.issueAdminLoginCode(admin.id, admin.email, admin.name);
+    return { otpRequired: true, email: admin.email };
+  }
+
+  /**
+   * Step 2 of admin login: verify the OTP issued by adminLogin().
+   * Returns the JWT, admin profile and permissions only when the code is correct.
+   */
+  async verifyAdminLoginCode(body: { email: string; code: string }) {
+    const email = String(body.email ?? '').trim().toLowerCase();
+    const code = String(body.code ?? '').trim();
+
+    const admin = await this.prisma.client.admin.findUnique({
+      where: { email },
+      include: {
+        role: {
+          include: {
+            permissions: { include: { permission: true } },
+          },
+        },
+      },
+    });
+    if (!admin || !admin.isActive) throw new UnauthorizedException('Invalid verification request');
+
+    const loginCode = await this.prisma.client.adminLoginCode.findFirst({
+      where: { adminId: admin.id, usedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!loginCode || !(await this.codeMatchesAdmin(loginCode, code))) {
+      throw new UnauthorizedException('The sign-in code is invalid or expired');
+    }
+
+    await this.prisma.client.adminLoginCode.update({
+      where: { id: loginCode.id },
+      data: { usedAt: new Date() },
+    });
+
+    // Stamp last login
+    await this.prisma.client.admin.update({
+      where: { id: admin.id },
+      data: { lastLoginAt: new Date() },
+    });
+
+    const permissions = admin.role.permissions.map((rp) => rp.permission.name);
+
+    const payload = {
+      sub: admin.id,
+      email: admin.email,
       role: admin.role.name,
       isAdmin: true,
     };
     const accessToken = this.jwtService.sign(payload);
 
-    // Fire-and-forget login alert — never blocks the response.
+    // Fire-and-forget login alert
     void this.emailService.sendLoginAlertEmail({
       recipientEmail: admin.email,
       recipientName: admin.name,
@@ -144,6 +189,49 @@ export class AuthService {
       },
       permissions,
     };
+  }
+
+  /**
+   * Issues an admin login OTP: burns any existing unused code, creates a new
+   * one with a 10-minute TTL, and emails it.
+   */
+  private async issueAdminLoginCode(adminId: string, email: string, name: string) {
+    const code = crypto.randomInt(100_000, 1_000_000).toString();
+    await this.prisma.client.adminLoginCode.updateMany({
+      where: { adminId, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    await this.prisma.client.adminLoginCode.create({
+      data: {
+        adminId,
+        codeHash: this.hashCode(code),
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      },
+    });
+    await this.emailService.sendLoginOtpEmail({ recipientEmail: email, recipientName: name, code, userType: 'admin' });
+  }
+
+  /**
+   * Timing-safe code comparison for AdminLoginCode rows.
+   * Increments attempts and burns the code after MAX_CODE_ATTEMPTS.
+   */
+  private async codeMatchesAdmin(row: { id: string; codeHash: string }, code: string): Promise<boolean> {
+    const ok =
+      /^\d{6}$/.test(code) &&
+      crypto.timingSafeEqual(Buffer.from(row.codeHash), Buffer.from(this.hashCode(code)));
+    if (ok) return true;
+    const updated = await this.prisma.client.adminLoginCode.update({
+      where: { id: row.id },
+      data: { attempts: { increment: 1 } },
+      select: { attempts: true },
+    });
+    if (updated.attempts >= MAX_CODE_ATTEMPTS) {
+      await this.prisma.client.adminLoginCode.update({
+        where: { id: row.id },
+        data: { usedAt: new Date() },
+      });
+    }
+    return false;
   }
 
   // ========================================
@@ -231,7 +319,36 @@ export class AuthService {
     // Success — reset counter and clear any lock
     await this.lockout.recordUserSuccess(user.id);
 
-    // Fire-and-forget login alert — never blocks the response.
+    // Issue a login OTP — the JWT is not returned until the code is verified.
+    await this.issueSellerLoginCode(user.id, user.email, user.name);
+    return { otpRequired: true, email: user.email };
+  }
+
+  /**
+   * Step 2 of seller login: verify the OTP issued by sellerLogin().
+   * Returns the JWT only when the code is correct and unexpired.
+   */
+  async verifySellerLoginCode(body: { email: string; code: string }) {
+    const email = String(body.email ?? '').trim().toLowerCase();
+    const code = String(body.code ?? '').trim();
+
+    const user = await this.prisma.client.user.findUnique({ where: { email } });
+    if (!user) throw new UnauthorizedException('Invalid verification request');
+
+    const verification = await this.prisma.client.authVerificationCode.findFirst({
+      where: { userId: user.id, purpose: 'SELLER_LOGIN', usedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!verification || !(await this.codeMatches(verification, code))) {
+      throw new UnauthorizedException('The sign-in code is invalid or expired');
+    }
+
+    await this.prisma.client.authVerificationCode.update({
+      where: { id: verification.id },
+      data: { usedAt: new Date() },
+    });
+
+    // Fire-and-forget login alert
     void this.emailService.sendLoginAlertEmail({
       recipientEmail: user.email,
       recipientName: user.name,
@@ -240,6 +357,27 @@ export class AuthService {
     });
 
     return this.generateToken(user.id, user.email);
+  }
+
+  /**
+   * Issues a SELLER_LOGIN OTP: burns any existing unused code for this user,
+   * creates a new one, and sends it by email.
+   */
+  private async issueSellerLoginCode(userId: string, email: string, name: string) {
+    const code = crypto.randomInt(100_000, 1_000_000).toString();
+    await this.prisma.client.authVerificationCode.updateMany({
+      where: { userId, purpose: 'SELLER_LOGIN', usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    await this.prisma.client.authVerificationCode.create({
+      data: {
+        userId,
+        purpose: 'SELLER_LOGIN',
+        codeHash: this.hashCode(code),
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      },
+    });
+    await this.emailService.sendLoginOtpEmail({ recipientEmail: email, recipientName: name, code, userType: 'seller' });
   }
 
   // ========================================

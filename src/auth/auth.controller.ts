@@ -32,6 +32,7 @@ export class AuthController {
 
   /**
    * Admin login — public, no token required.
+   * Step 1: validates credentials, issues OTP, returns { otpRequired, email }.
    * Stricter throttle: 5 attempts per 60 s, 15 per hour.
    */
   @Post('admin/login')
@@ -40,6 +41,17 @@ export class AuthController {
   @Throttle({ burst: { ttl: 60_000, limit: 5 }, hourly: { ttl: 3_600_000, limit: 15 } })
   async adminLogin(@Body() body: { email: string; password: string }) {
     return this.authService.adminLogin(body.email, body.password);
+  }
+
+  /**
+   * Admin login — Step 2: verify OTP, receive JWT.
+   */
+  @Post('admin/login/verify')
+  @SkipGuard()
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ burst: { ttl: 60_000, limit: 10 }, hourly: { ttl: 3_600_000, limit: 30 } })
+  async verifyAdminLoginCode(@Body() body: { email: string; code: string }) {
+    return this.authService.verifyAdminLoginCode(body);
   }
 
   // ── Admin password reset ─────────────────────────────────────────────────
@@ -76,7 +88,8 @@ export class AuthController {
   }
 
   /**
-   * Seller login — public, no token required
+   * Seller login — public, no token required.
+   * Step 1: validates credentials, issues OTP, returns { otpRequired, email }.
    */
   @Post('login')
   @SkipGuard()
@@ -84,6 +97,17 @@ export class AuthController {
   @Throttle({ burst: { ttl: 60_000, limit: 8 }, hourly: { ttl: 3_600_000, limit: 25 } })
   async sellerLogin(@Body() body: { email: string; password: string }) {
     return this.authService.sellerLogin(body.email, body.password);
+  }
+
+  /**
+   * Seller login — Step 2: verify OTP, receive JWT.
+   */
+  @Post('login/verify')
+  @SkipGuard()
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ burst: { ttl: 60_000, limit: 10 }, hourly: { ttl: 3_600_000, limit: 30 } })
+  async verifySellerLoginCode(@Body() body: { email: string; code: string }) {
+    return this.authService.verifySellerLoginCode(body);
   }
 
   @Post('buyer/register')

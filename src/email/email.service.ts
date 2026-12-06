@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
+import { Resend } from 'resend';
 
 interface KycStatusEmail {
   recipientEmail: string;
@@ -98,20 +99,36 @@ function escapeHtml(value: string): string {
 @Injectable()
 export class EmailService implements OnModuleInit {
   private readonly logger = new Logger(EmailService.name);
+
+  // ── Resend (HTTP API — works on all cloud hosts, including Render free tier) ──
+  private resend: Resend | null = null;
+
+  // ── Nodemailer SMTP (fallback for local dev / self-hosted) ──────────────────
   private transporter: nodemailer.Transporter | null = null;
 
-  /** Eagerly create the SMTP transport at module startup so the first
-   *  post-login alert email does not pay the connection-setup cost. */
   onModuleInit() {
+    // Prefer Resend if an API key is configured.
+    if (process.env.RESEND_API_KEY) {
+      this.resend = new Resend(process.env.RESEND_API_KEY);
+      this.logger.log('Email transport: Resend HTTP API');
+      return;
+    }
+
+    // Fall back to SMTP (Zoho, etc.) for local/self-hosted setups.
     try {
-      this.getTransporter();
+      this.getSmtpTransporter();
+      this.logger.log('Email transport: SMTP');
     } catch {
-      // SMTP env vars may not be set in test environments — log and continue.
-      this.logger.warn('SMTP transport could not be initialised at startup; emails will be retried on first send.');
+      this.logger.warn(
+        'Neither RESEND_API_KEY nor SMTP vars are configured. ' +
+        'Emails will fail until one is set.',
+      );
     }
   }
 
-  private getTransporter(): nodemailer.Transporter {
+  // ── Transport helpers ────────────────────────────────────────────────────
+
+  private getSmtpTransporter(): nodemailer.Transporter {
     if (this.transporter) return this.transporter;
 
     const host = process.env.SMTP_HOST;
@@ -128,7 +145,6 @@ export class EmailService implements OnModuleInit {
       port,
       secure: port === 465,
       auth: { user, pass },
-      // Fail fast: callers wait on the result to tell the admin what happened.
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
       socketTimeout: 30_000,
@@ -137,21 +153,59 @@ export class EmailService implements OnModuleInit {
   }
 
   private getFromAddress(): string {
+    // Resend requires a verified sender domain. SMTP_FROM doubles as the from
+    // address for both transports so only one env var is needed.
     const from = process.env.SMTP_FROM;
     if (!from) throw new Error('SMTP_FROM must be configured.');
     return from;
   }
 
+  /**
+   * Core send — tries Resend first, falls back to SMTP.
+   * Returns the message-id on success, throws on failure.
+   */
+  private async send(email: {
+    to: string | string[];
+    subject: string;
+    html: string;
+    replyTo?: string;
+  }): Promise<string | undefined> {
+    const to = Array.isArray(email.to) ? email.to : [email.to];
+    const from = this.getFromAddress();
+
+    if (this.resend) {
+      const { data, error } = await this.resend.emails.send({
+        from,
+        to,
+        subject: email.subject,
+        html: email.html,
+        ...(email.replyTo ? { reply_to: email.replyTo } : {}),
+      });
+      if (error) throw new Error(error.message ?? 'Resend delivery failed');
+      return data?.id;
+    }
+
+    // SMTP fallback
+    const result = await this.getSmtpTransporter().sendMail({
+      from,
+      to,
+      subject: email.subject,
+      html: email.html,
+      ...(email.replyTo ? { replyTo: email.replyTo } : {}),
+    });
+    return result.messageId;
+  }
+
+  // ── Public send methods (unchanged API) ─────────────────────────────────
+
   async sendRenderedEmail(email: RenderedEmail): Promise<string | undefined> {
     try {
-      const result = await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      return await this.send({
         to: email.to,
         subject: email.subject,
         html: email.html,
-        ...(email.replyTo ? { replyTo: email.replyTo } : {}),
+        replyTo: email.replyTo,
       });
-      return result.messageId;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error(`Admin email failed: ${message}`);
@@ -180,8 +234,7 @@ export class EmailService implements OnModuleInit {
       : '';
 
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject,
         html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#6535cc;font-size:24px">${heading}</h1><p>Hello ${recipientName},</p><p>${body}</p>${reason}<p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
@@ -215,8 +268,7 @@ export class EmailService implements OnModuleInit {
         : 'Use this one-time code to verify your new Quzaurban buyer account. ';
 
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject,
         html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#6535cc;font-size:24px">${heading}</h1><p>Hello ${name},</p><p>${message}It expires in 10 minutes.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#f7f5ff;color:#542da6;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${email.code}</p><p>If you did not request this, you can safely ignore this email.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
@@ -233,11 +285,10 @@ export class EmailService implements OnModuleInit {
   async sendPasswordResetCodeEmail(email: PasswordResetCodeEmail): Promise<void> {
     const name = escapeHtml(email.recipientName);
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject: `${email.code} is your Quzaurban password reset code`,
-        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#6535cc;font-size:24px">Reset your password</h1><p>Hello ${name},</p><p>Use this code to choose a new password for your Quzaurban account. It expires in 15 minutes and can be used once.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#f7f5ff;color:#542da6;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${email.code}</p><p style="font-size:14px;color:#475569">If you didn’t ask to reset your password, you can ignore this email — your password won’t change. Never share this code with anyone, including people claiming to be from Quzaurban.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
+        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#6535cc;font-size:24px">Reset your password</h1><p>Hello ${name},</p><p>Use this code to choose a new password for your Quzaurban account. It expires in 15 minutes and can be used once.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#f7f5ff;color:#542da6;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${email.code}</p><p style="font-size:14px;color:#475569">If you didn't ask to reset your password, you can ignore this email — your password won't change. Never share this code with anyone, including people claiming to be from Quzaurban.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -253,8 +304,7 @@ export class EmailService implements OnModuleInit {
     const name = escapeHtml(email.recipientName);
     const newEmail = escapeHtml(email.newEmail);
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject: 'Your Quzaurban email address was changed',
         html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#6535cc;font-size:24px">Your email address was changed</h1><p>Hello ${name},</p><p>The email address for your Quzaurban account is now <strong>${newEmail}</strong>. Sign-in codes, receipts and order updates will go there from now on.</p><p style="font-size:14px;color:#475569">If you did not make this change, reply to this email straight away so we can secure your account.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
@@ -269,8 +319,7 @@ export class EmailService implements OnModuleInit {
     const name = escapeHtml(email.recipientName);
     const resetUrl = escapeHtml(email.resetUrl);
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject: 'Reset your Quzaurban password',
         html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#6535cc;font-size:24px">Reset your password</h1><p>Hello ${name},</p><p>We received a request to reset the password for your Quzaurban buyer account. This link expires in one hour and can be used once.</p><p style="margin:28px 0"><a href="${resetUrl}" style="display:inline-block;background:#6535cc;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Choose a new password</a></p><p style="font-size:14px;color:#475569">If you did not request this, you can safely ignore this email. Your password will not change.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
@@ -298,8 +347,7 @@ export class EmailService implements OnModuleInit {
       : '';
 
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject: `Payment received for order ${email.orderNumber}`,
         html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#6535cc;font-size:24px">Payment received</h1><p>Hello ${recipientName},</p><p>We have received your payment of <strong>KES ${email.amount.toLocaleString('en-KE')}</strong> for order <strong>${orderNumber}</strong>.</p>${receipt}<p style="margin:24px 0 12px">To track this order later, sign in to your verified Quzaurban account and enter this order number:</p><p style="margin:0;padding:14px;text-align:center;border-radius:8px;background:#f7f5ff;color:#542da6;font-family:monospace;font-size:20px;font-weight:bold">${orderNumber}</p><p style="margin:24px 0 12px"><a href="${trackingUrl}" style="display:inline-block;background:#6535cc;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Track your order</a></p><p style="margin:24px 0 0;color:#475569;font-size:14px">For your privacy, you will be asked to sign in and verify your account before viewing the order.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
@@ -318,8 +366,7 @@ export class EmailService implements OnModuleInit {
   async sendSellerSecurityCodeEmail(email: SellerSecurityCodeEmail): Promise<void> {
     const body = `<p>We received a request to ${email.action} (reference <strong>${escapeHtml(email.reference)}</strong>).</p><p>Enter this code in your seller dashboard to confirm. It expires in 10 minutes.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#f7f5ff;color:#542da6;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${escapeHtml(email.code)}</p><p><strong>Never share this code.</strong> Quzaurban staff will never ask for it. If you didn't request this change, ignore this email and change your password.</p>`;
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject: `Your Quzaurban verification code: ${email.code}`,
         html: this.sellerLayout('Confirm your account change', email.recipientName, body),
@@ -335,8 +382,7 @@ export class EmailService implements OnModuleInit {
   async sendSellerNoticeEmail(email: SellerNoticeEmail): Promise<void> {
     const body = email.paragraphs.map((p) => `<p>${p}</p>`).join('');
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject: email.subject,
         html: this.sellerLayout(escapeHtml(email.subject), email.recipientName, body),
@@ -356,22 +402,16 @@ export class EmailService implements OnModuleInit {
     const name = escapeHtml(email.recipientName);
 
     const badgeColor: Record<LoginAlertEmail['userType'], string> = {
-      admin:  '#dc2626',   // red   — highest privilege
-      seller: '#d97706',   // amber — elevated
-      buyer:  '#2563eb',   // blue  — standard
+      admin:  '#dc2626',
+      seller: '#d97706',
+      buyer:  '#2563eb',
     };
     const badgeLabel: Record<LoginAlertEmail['userType'], string> = {
       admin:  'Admin',
       seller: 'Seller',
       buyer:  'Buyer',
     };
-    const dashboardLabel: Record<LoginAlertEmail['userType'], string> = {
-      admin:  'Admin dashboard',
-      seller: 'Seller dashboard',
-      buyer:  'Your account',
-    };
 
-    // Format the timestamp in a human-readable, timezone-agnostic way.
     const when = new Date(email.loginAt).toUTCString().replace(' GMT', ' UTC');
 
     const badge = `<span style="display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:600;letter-spacing:.4px;background:${badgeColor[email.userType]}22;color:${badgeColor[email.userType]};border:1px solid ${badgeColor[email.userType]}44">${badgeLabel[email.userType]}</span>`;
@@ -436,8 +476,7 @@ export class EmailService implements OnModuleInit {
 </html>`;
 
     try {
-      await this.getTransporter().sendMail({
-        from: this.getFromAddress(),
+      await this.send({
         to: email.recipientEmail,
         subject: `New sign-in to your Quzaurban ${badgeLabel[email.userType].toLowerCase()} account`,
         html,

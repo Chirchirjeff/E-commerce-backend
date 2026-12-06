@@ -4,7 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
-import { uploadToCloudinary } from '../lib/cloudinary';
+import { uploadRawToCloudinary } from '../lib/cloudinary';
 
 export interface CreateSystemDocInput {
   title: string;
@@ -21,7 +21,7 @@ export class SystemDocsService {
   async upload(input: CreateSystemDocInput) {
     const folder = `${process.env.CLOUDINARY_FOLDER ?? 'quza'}/system-docs`;
 
-    const fileUrl = await uploadToCloudinary(
+    const fileUrl = await uploadRawToCloudinary(
       input.file.buffer,
       folder,
       input.file.mimetype,

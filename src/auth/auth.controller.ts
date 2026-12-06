@@ -25,6 +25,7 @@ import { memoryStorage } from 'multer';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { SkipGuard } from './decorators/skip-guard.decorator';
+import { ALLOWED_IMAGE_MIME_TYPES, SIZE_LIMITS } from '../lib/image-sanitizer';
 
 @Controller('auth')
 export class AuthController {
@@ -178,15 +179,25 @@ export class AuthController {
     return this.authService.checkUsername(req.user.id, username);
   }
 
-  /** POST /auth/me/avatar (multipart, field "file") — set the profile photo. */
+  /**
+   * POST /auth/me/avatar (multipart/form-data, field "file") — set profile photo.
+   *
+   * Security layers:
+   *  • multer: ALLOWED_IMAGE_MIME_TYPES allowlist + 5 MB hard cap.
+   *  • authService.setAvatar → uploadAvatarToCloudinary → sanitizeImage:
+   *    magic-byte check → sharp re-encode (strips EXIF/metadata) → UUID rename.
+   */
   @Post('me/avatar')
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(),
-      limits: { fileSize: 5 * 1024 * 1024 },
+      limits: { fileSize: SIZE_LIMITS.AVATAR },
       fileFilter: (_req, file, cb) => {
-        if (!file.mimetype.startsWith('image/')) {
-          return cb(new BadRequestException('Use a JPG, PNG, WebP or HEIC photo') as any, false);
+        if (!ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype)) {
+          return cb(
+            new BadRequestException('Use a JPG, PNG, WebP or HEIC photo.') as any,
+            false,
+          );
         }
         cb(null, true);
       },

@@ -19,11 +19,19 @@ import {
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { KycService } from './kyc.service';
-import { uploadToCloudinary } from '../lib/cloudinary';
+import { uploadImageToCloudinary, uploadRawToCloudinary } from '../lib/cloudinary';
+import { ALLOWED_IMAGE_MIME_TYPES, SIZE_LIMITS } from '../lib/image-sanitizer';
 
 const KYC_FOLDER = process.env.CLOUDINARY_FOLDER
   ? `${process.env.CLOUDINARY_FOLDER}/kyc`
   : 'quza/kyc';
+
+/** MIME types accepted for KYC document slots. */
+const KYC_ALLOWED_MIME = new Set([
+  ...ALLOWED_IMAGE_MIME_TYPES,
+  'application/pdf',
+]);
+
 import { CreateKycDto } from './dto/create-kyc.dto';
 import { UpdateKycDto } from './dto/update-kyc.dto';
 import { ReviewKycDto } from './dto/review-kyc.dto';
@@ -38,18 +46,22 @@ export class KycController {
 
   /**
    * Submit KYC
+   *
+   * Security layers:
+   *  • multer: KYC_ALLOWED_MIME allowlist (image + PDF) + 8 MB cap per file.
+   *  • Images → uploadImageToCloudinary: magic-byte check → sharp re-encode → UUID.
+   *  • PDFs   → uploadRawToCloudinary: passed through as-is (images cannot spoof PDF).
    */
   @Post('submit')
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(
     FilesInterceptor('files', 2, {
       storage: memoryStorage(),
-      limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB per file
+      limits: { fileSize: SIZE_LIMITS.KYC_IMAGE },
       fileFilter: (_req, file, cb) => {
-        const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-        if (!allowed.includes(file.mimetype)) {
+        if (!KYC_ALLOWED_MIME.has(file.mimetype)) {
           return cb(
-            new BadRequestException('Only JPG, PNG, WebP or PDF files are accepted') as any,
+            new BadRequestException('Only JPG, PNG, WebP, HEIC or PDF files are accepted.') as any,
             false,
           );
         }
@@ -70,10 +82,15 @@ export class KycController {
       );
     }
 
-    // Upload both files to Cloudinary in parallel — returns permanent secure_urls
+    // Route each file through the appropriate upload path.
+    const uploadFile = (file: Express.Multer.File): Promise<string> =>
+      ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype)
+        ? uploadImageToCloudinary(file.buffer, KYC_FOLDER, SIZE_LIMITS.KYC_IMAGE)
+        : uploadRawToCloudinary(file.buffer, KYC_FOLDER, file.mimetype);
+
     const [idFileUrl, businessLicenseUrl] = await Promise.all([
-      uploadToCloudinary(files[0].buffer, KYC_FOLDER, files[0].mimetype),
-      uploadToCloudinary(files[1].buffer, KYC_FOLDER, files[1].mimetype),
+      uploadFile(files[0]),
+      uploadFile(files[1]),
     ]);
 
     return this.kycService.submitKYC(

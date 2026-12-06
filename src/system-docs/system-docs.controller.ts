@@ -31,8 +31,12 @@ import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
-// Accepted MIME types for documentation files
-const ALLOWED_MIME = new Set([
+/**
+ * Accepted MIME types for documentation files.
+ * Images are intentionally excluded — documentation should not contain
+ * standalone image uploads (product/shop images use POST /uploads).
+ */
+const ALLOWED_DOC_MIME = new Set([
   'application/pdf',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -43,6 +47,13 @@ const ALLOWED_MIME = new Set([
   'text/markdown',
   'text/csv',
 ]);
+
+/**
+ * 20 MB per document.
+ * Reduced from 50 MB — policy documents, release notes, and specs are
+ * rarely larger than a few MB; 20 MB is generous without being excessive.
+ */
+export const MAX_DOC_SIZE = 20 * 1024 * 1024;
 
 @Controller('system-docs')
 @UseGuards(PermissionsGuard)
@@ -55,17 +66,17 @@ export class SystemDocsController {
     FileInterceptor('file', {
       storage: memoryStorage(),
       fileFilter: (_req, file, cb) => {
-        if (!ALLOWED_MIME.has(file.mimetype)) {
+        if (!ALLOWED_DOC_MIME.has(file.mimetype)) {
           return cb(
             new BadRequestException(
-              `File type not allowed. Accepted: PDF, Word, Excel, JSON, TXT, Markdown, CSV`,
+              'File type not allowed. Accepted: PDF, Word, Excel, JSON, TXT, Markdown, CSV.',
             ) as any,
             false,
           );
         }
         cb(null, true);
       },
-      limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB
+      limits: { fileSize: MAX_DOC_SIZE },
     }),
   )
   async upload(
@@ -75,8 +86,8 @@ export class SystemDocsController {
     @Body('description') description: string,
     @CurrentUser() user: any,
   ) {
-    if (!file) throw new BadRequestException('No file provided');
-    if (!title?.trim()) throw new BadRequestException('title is required');
+    if (!file) throw new BadRequestException('No file provided.');
+    if (!title?.trim()) throw new BadRequestException('title is required.');
 
     return this.systemDocsService.upload({
       title,

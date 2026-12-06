@@ -20,11 +20,18 @@ import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { KycService } from './kyc.service';
 import { CreateKycDto } from './dto/create-kyc.dto';
-import { uploadToCloudinary } from '../lib/cloudinary';
+import { uploadImageToCloudinary, uploadRawToCloudinary } from '../lib/cloudinary';
+import { ALLOWED_IMAGE_MIME_TYPES, SIZE_LIMITS } from '../lib/image-sanitizer';
 
 const KYC_FOLDER = process.env.CLOUDINARY_FOLDER
   ? `${process.env.CLOUDINARY_FOLDER}/kyc`
   : 'quza/kyc';
+
+/** MIME types accepted for KYC document slots. */
+const KYC_ALLOWED_MIME = new Set([
+  ...ALLOWED_IMAGE_MIME_TYPES,
+  'application/pdf',
+]);
 
 @Controller('seller')
 export class SellerController {
@@ -43,6 +50,11 @@ export class SellerController {
    * POST /seller/kyc-submit
    * Submits KYC documents for the current user.
    * The frontend sends files as separate fields: `idFile` and `businessLicense`.
+   *
+   * Security layers:
+   *  • multer: KYC_ALLOWED_MIME allowlist + 8 MB cap per file.
+   *  • Images → uploadImageToCloudinary: magic-byte check → sharp re-encode → UUID.
+   *  • PDFs   → uploadRawToCloudinary: bypasses image sanitizer (PDF is not an image).
    */
   @Post('kyc-submit')
   @UseInterceptors(
@@ -53,12 +65,11 @@ export class SellerController {
       ],
       {
         storage: memoryStorage(),
-        limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB per file
+        limits: { fileSize: SIZE_LIMITS.KYC_IMAGE },
         fileFilter: (_req, file, cb) => {
-          const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-          if (!allowed.includes(file.mimetype)) {
+          if (!KYC_ALLOWED_MIME.has(file.mimetype)) {
             return cb(
-              new BadRequestException('Only JPG, PNG, WebP or PDF files are accepted') as any,
+              new BadRequestException('Only JPG, PNG, WebP, HEIC or PDF files are accepted.') as any,
               false,
             );
           }
@@ -85,10 +96,15 @@ export class SellerController {
     const idFile = idFileArr[0];
     const licenseFile = licenseArr[0];
 
-    // Upload both files to Cloudinary in parallel — returns permanent secure_urls
+    // Route each file through the appropriate upload path.
+    const uploadFile = (file: Express.Multer.File): Promise<string> =>
+      ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype)
+        ? uploadImageToCloudinary(file.buffer, KYC_FOLDER, SIZE_LIMITS.KYC_IMAGE)
+        : uploadRawToCloudinary(file.buffer, KYC_FOLDER, file.mimetype);
+
     const [idFileUrl, businessLicenseUrl] = await Promise.all([
-      uploadToCloudinary(idFile.buffer, KYC_FOLDER, idFile.mimetype),
-      uploadToCloudinary(licenseFile.buffer, KYC_FOLDER, licenseFile.mimetype),
+      uploadFile(idFile),
+      uploadFile(licenseFile),
     ]);
 
     return this.kycService.submitKYC(

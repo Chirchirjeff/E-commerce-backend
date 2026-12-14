@@ -103,6 +103,31 @@ function escapeHtml(value: string): string {
   });
 }
 
+/**
+ * Public URL of the Quzaurban logo for email templates. Email clients fetch
+ * images over the internet, so this must be a deployed address: the storefront
+ * serves the brand files from /brand. Set EMAIL_LOGO_BASE_URL to use another
+ * host that serves the same two files under /brand.
+ */
+function emailLogoUrl(variant: 'light' | 'dark'): string {
+  const configured = process.env.EMAIL_LOGO_BASE_URL ?? process.env.STOREFRONT_URL ?? '';
+  // A localhost address is unreachable from an inbox, so fall back to production.
+  const base = /^https?:\/\/(?!localhost|127\.0\.0\.1)/.test(configured)
+    ? configured.replace(/\/+$/, '')
+    : 'https://quzaurban.com';
+  const file =
+    variant === 'dark'
+      ? 'QU_navbar_dark_mode_white_wheels_256w.png'
+      : 'QU_navbar_light_mode_black_wheels_256w.png';
+  return `${base}/brand/${file}`;
+}
+
+/** Logo block for the top of an email. `light` sits on white, `dark` on the dark header band. */
+function emailLogoHtml(variant: 'light' | 'dark' = 'light'): string {
+  const img = `<img src="${emailLogoUrl(variant)}" alt="Quzaurban" width="88" height="64" style="display:block;border:0;outline:none;width:88px;height:64px">`;
+  return variant === 'dark' ? img : `<div style="margin:0 0 24px">${img}</div>`;
+}
+
 /** Sends transactional email without allowing delivery failures to undo KYC decisions. */
 @Injectable()
 export class EmailService implements OnModuleInit {
@@ -245,7 +270,7 @@ export class EmailService implements OnModuleInit {
       await this.send({
         to: email.recipientEmail,
         subject,
-        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">${heading}</h1><p>Hello ${recipientName},</p><p>${body}</p>${reason}<p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
+        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px">${emailLogoHtml()}<h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">${heading}</h1><p>Hello ${recipientName},</p><p>${body}</p>${reason}<p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -279,7 +304,7 @@ export class EmailService implements OnModuleInit {
       await this.send({
         to: email.recipientEmail,
         subject,
-        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">${heading}</h1><p>Hello ${name},</p><p>${message}It expires in 10 minutes.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#fff6ed;color:#a8430b;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${email.code}</p><p>If you did not request this, you can safely ignore this email.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
+        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px">${emailLogoHtml()}<h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">${heading}</h1><p>Hello ${name},</p><p>${message}It expires in 10 minutes.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#fff6ed;color:#a8430b;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${email.code}</p><p>If you did not request this, you can safely ignore this email.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -296,7 +321,7 @@ export class EmailService implements OnModuleInit {
       await this.send({
         to: email.recipientEmail,
         subject: `${email.code} is your Quzaurban password reset code`,
-        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">Reset your password</h1><p>Hello ${name},</p><p>Use this code to choose a new password for your Quzaurban account. It expires in 15 minutes and can be used once.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#fff6ed;color:#a8430b;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${email.code}</p><p style="font-size:14px;color:#475569">If you didn't ask to reset your password, you can ignore this email — your password won't change. Never share this code with anyone, including people claiming to be from Quzaurban.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
+        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px">${emailLogoHtml()}<h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">Reset your password</h1><p>Hello ${name},</p><p>Use this code to choose a new password for your Quzaurban account. It expires in 15 minutes and can be used once.</p><p style="margin:28px 0;padding:16px;text-align:center;border-radius:8px;background:#fff6ed;color:#a8430b;font-family:monospace;font-size:30px;font-weight:bold;letter-spacing:6px">${email.code}</p><p style="font-size:14px;color:#475569">If you didn't ask to reset your password, you can ignore this email — your password won't change. Never share this code with anyone, including people claiming to be from Quzaurban.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -315,7 +340,7 @@ export class EmailService implements OnModuleInit {
       await this.send({
         to: email.recipientEmail,
         subject: 'Your Quzaurban email address was changed',
-        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">Your email address was changed</h1><p>Hello ${name},</p><p>The email address for your Quzaurban account is now <strong>${newEmail}</strong>. Sign-in codes, receipts and order updates will go there from now on.</p><p style="font-size:14px;color:#475569">If you did not make this change, reply to this email straight away so we can secure your account.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
+        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px">${emailLogoHtml()}<h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">Your email address was changed</h1><p>Hello ${name},</p><p>The email address for your Quzaurban account is now <strong>${newEmail}</strong>. Sign-in codes, receipts and order updates will go there from now on.</p><p style="font-size:14px;color:#475569">If you did not make this change, reply to this email straight away so we can secure your account.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -330,7 +355,7 @@ export class EmailService implements OnModuleInit {
       await this.send({
         to: email.recipientEmail,
         subject: 'Reset your Quzaurban password',
-        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">Reset your password</h1><p>Hello ${name},</p><p>We received a request to reset the password for your Quzaurban buyer account. This link expires in one hour and can be used once.</p><p style="margin:28px 0"><a href="${resetUrl}" style="display:inline-block;background:#cf540a;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Choose a new password</a></p><p style="font-size:14px;color:#475569">If you did not request this, you can safely ignore this email. Your password will not change.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
+        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px">${emailLogoHtml()}<h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">Reset your password</h1><p>Hello ${name},</p><p>We received a request to reset the password for your Quzaurban buyer account. This link expires in one hour and can be used once.</p><p style="margin:28px 0"><a href="${resetUrl}" style="display:inline-block;background:#cf540a;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Choose a new password</a></p><p style="font-size:14px;color:#475569">If you did not request this, you can safely ignore this email. Your password will not change.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -358,7 +383,7 @@ export class EmailService implements OnModuleInit {
       await this.send({
         to: email.recipientEmail,
         subject: `Payment received for order ${email.orderNumber}`,
-        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">Payment received</h1><p>Hello ${recipientName},</p><p>We have received your payment of <strong>KES ${email.amount.toLocaleString('en-KE')}</strong> for order <strong>${orderNumber}</strong>.</p>${receipt}<p style="margin:24px 0 12px">To track this order later, sign in to your verified Quzaurban account and enter this order number:</p><p style="margin:0;padding:14px;text-align:center;border-radius:8px;background:#fff6ed;color:#a8430b;font-family:monospace;font-size:20px;font-weight:bold">${orderNumber}</p><p style="margin:24px 0 12px"><a href="${trackingUrl}" style="display:inline-block;background:#cf540a;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Track your order</a></p><p style="margin:24px 0 0;color:#475569;font-size:14px">For your privacy, you will be asked to sign in and verify your account before viewing the order.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
+        html: `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px">${emailLogoHtml()}<h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">Payment received</h1><p>Hello ${recipientName},</p><p>We have received your payment of <strong>KES ${email.amount.toLocaleString('en-KE')}</strong> for order <strong>${orderNumber}</strong>.</p>${receipt}<p style="margin:24px 0 12px">To track this order later, sign in to your verified Quzaurban account and enter this order number:</p><p style="margin:0;padding:14px;text-align:center;border-radius:8px;background:#fff6ed;color:#a8430b;font-family:monospace;font-size:20px;font-weight:bold">${orderNumber}</p><p style="margin:24px 0 12px"><a href="${trackingUrl}" style="display:inline-block;background:#cf540a;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Track your order</a></p><p style="margin:24px 0 0;color:#475569;font-size:14px">For your privacy, you will be asked to sign in and verify your account before viewing the order.</p><p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -367,7 +392,7 @@ export class EmailService implements OnModuleInit {
   }
 
   private sellerLayout(heading: string, name: string, body: string) {
-    return `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px"><h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">${heading}</h1><p>Hello ${escapeHtml(name)},</p>${body}<p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`;
+    return `<!doctype html><html><body style="margin:0;padding:32px;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b"><main style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:32px">${emailLogoHtml()}<h1 style="margin:0 0 20px;color:#cf540a;font-size:24px">${heading}</h1><p>Hello ${escapeHtml(name)},</p>${body}<p style="margin:28px 0 0">Regards,<br /><strong>The Quzaurban Team</strong></p></main></body></html>`;
   }
 
   /** One-time code confirming a seller account change. Throws if it can't be sent. */
@@ -455,7 +480,7 @@ export class EmailService implements OnModuleInit {
 
     <!-- Header band -->
     <div style="background:#1f1f23;padding:24px 32px;display:flex;align-items:center;gap:12px">
-      <span style="font-size:20px;font-weight:700;color:#f8fafc;letter-spacing:-.3px">Quzaurban</span>
+      ${emailLogoHtml('dark')}
       <span style="margin-left:8px">${badge}</span>
     </div>
 

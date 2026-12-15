@@ -122,6 +122,8 @@ model User {
   reviews   Review[]
   kyc       KYC? // One-to-one with KYC
   profileChangeRequests ProfileChangeRequest[]
+  legalAcceptances LegalAcceptance[]
+  consentRecords   ConsentRecord[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1096,6 +1098,62 @@ model MpesaTransaction {
   @@index([phoneNumber])
   @@index([createdAt])
   @@map("mpesa_transactions")
+}
+
+// ========================================
+// LEGAL: TERMS ACCEPTANCE & CONSENT RECORDS
+// ========================================
+
+/// Append-only evidence that a person accepted a specific version of a
+/// contractual document (terms, seller agreement). Rows are never updated.
+/// Acceptance of terms is NOT consent to optional data processing; that is
+/// recorded separately in ConsentRecord.
+model LegalAcceptance {
+  id          String   @id @default(uuid())
+  /// Null for guest checkout, where `reference` identifies the transaction.
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  /// Stable document key from src/legal/legal-documents.ts, e.g. "buyer-terms".
+  documentKey String
+  /// Version of the document that was shown and accepted.
+  version     String
+  /// REGISTRATION | SELLER_ONBOARDING | CHECKOUT | REACCEPTANCE
+  context     String
+  /// Which client captured it: buyer-web | seller-web | mobile-android | mobile-ios
+  channel     String?
+  /// For guest checkout: "checkout:<CheckoutRequestID>".
+  reference   String?
+  /// Kept only as evidence of the acceptance event.
+  ipAddress   String?
+  userAgent   String?
+  acceptedAt  DateTime @default(now())
+
+  @@index([userId, documentKey])
+  @@index([reference])
+  @@index([acceptedAt])
+  @@map("legal_acceptances")
+}
+
+/// Append-only log of consent decisions for OPTIONAL processing (marketing
+/// messages). The current state for a purpose is the most recent row.
+/// A withdrawal is a new row with granted = false.
+model ConsentRecord {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// MARKETING_EMAIL | MARKETING_SMS | MARKETING_WHATSAPP
+  purpose       String
+  granted       Boolean
+  /// Version of the Marketing Communications and Consent Policy shown.
+  policyVersion String?
+  /// Where the decision was made: buyer-web | seller-web | mobile-android | ...
+  channel       String?
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  @@index([userId, purpose, createdAt])
+  @@map("consent_records")
 }
 
 // ========================================

@@ -47,9 +47,12 @@ export class ShopLinksResolverController {
       // Resolve the link (hybrid: token first, then slug)
       const { shop, linkId, resolvedVia } = await this.shopLinksService.resolveLinkByToken(
         tokenOrSlug,
-        userAgent,
-        ipAddress?.toString(),
-        utmParams,
+        // `measure=0` is sent when the visitor has not allowed Measurement in
+        // their privacy preferences: the click is still counted, but without
+        // the browser user-agent, IP address or campaign tags.
+        req.query['measure'] === '0' ? undefined : userAgent,
+        req.query['measure'] === '0' ? undefined : ipAddress?.toString(),
+        req.query['measure'] === '0' ? undefined : utmParams,
       );
 
       // Return shop data with resolution info
@@ -107,9 +110,12 @@ export class ShopLinksResolverController {
 
       const { shop, linkId, resolvedVia } = await this.shopLinksService.resolveLinkByToken(
         tokenOrSlug,
-        userAgent,
-        ipAddress?.toString(),
-        utmParams,
+        // `measure=0` is sent when the visitor has not allowed Measurement in
+        // their privacy preferences: the click is still counted, but without
+        // the browser user-agent, IP address or campaign tags.
+        req.query['measure'] === '0' ? undefined : userAgent,
+        req.query['measure'] === '0' ? undefined : ipAddress?.toString(),
+        req.query['measure'] === '0' ? undefined : utmParams,
       );
 
       return {

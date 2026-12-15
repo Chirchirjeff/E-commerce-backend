@@ -11,6 +11,7 @@ import {
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { LegalAcceptanceDto } from '../../legal/dto/legal.dto';
 
 // ─── Order item ───────────────────────────────────────────────────────────────
 
@@ -107,4 +108,14 @@ export class InitiateStkPushDto {
   @ValidateNested()
   @Type(() => OrderPayloadDto)
   orderPayload: OrderPayloadDto;
+
+  /**
+   * The buyer's acceptance of the General Terms and Buyer Terms, ticked at
+   * checkout. Recorded against the CheckoutRequestID so a guest order still
+   * has an acceptance record. Required only when LEGAL_REQUIRE_ACCEPTANCE=true.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => LegalAcceptanceDto)
+  legal?: LegalAcceptanceDto;
 }

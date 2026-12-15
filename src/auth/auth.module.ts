@@ -11,6 +11,7 @@ import { GoogleStrategy } from './strategies/google.strategy';
 import { LockoutService } from './lockout.service';
 import { PrismaModule } from '../prisma.module';
 import { EmailModule } from '../email/email.module';
+import { LegalModule } from '../legal/legal.module';
 
 @Module({
   imports: [
@@ -35,6 +36,7 @@ import { EmailModule } from '../email/email.module';
     ]),
     PrismaModule,
     EmailModule,
+    LegalModule,
   ],
   controllers: [AuthController],
   providers: [

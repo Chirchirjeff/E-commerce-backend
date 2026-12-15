@@ -26,6 +26,7 @@ import { ProfileChangesModule } from './profile-changes/profile-changes.module';
 import { GpcImportModule } from './gpc-import/gpc-import.module';
 import { SystemDocsModule } from './system-docs/system-docs.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { LegalModule } from './legal/legal.module';
 
 @Module({
   imports: [
@@ -52,6 +53,7 @@ import { NotificationsModule } from './notifications/notifications.module';
     GpcImportModule,
     SystemDocsModule,
     NotificationsModule,
+    LegalModule,
   ],
   controllers: [AppController, UploadsController],
   providers: [

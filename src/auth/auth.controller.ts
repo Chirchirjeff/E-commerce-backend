@@ -26,10 +26,14 @@ import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { SkipGuard } from './decorators/skip-guard.decorator';
 import { ALLOWED_IMAGE_MIME_TYPES, SIZE_LIMITS } from '../lib/image-sanitizer';
+import { LegalService, legalRequestMeta } from '../legal/legal.service';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly legalService: LegalService,
+  ) {}
 
   /**
    * Admin login — public, no token required.
@@ -84,8 +88,18 @@ export class AuthController {
    */
   @Post('register')
   @SkipGuard()
-  async register(@Body() body: any) {
-    return this.authService.register(body);
+  async register(@Body() body: any, @Req() req: any) {
+    // `body.legal` carries the seller's acceptance of the General Terms and
+    // Seller Agreement (see src/legal). Refused up front when enforcement is on.
+    this.legalService.assertCovers('seller', body?.legal);
+    const result = await this.authService.register(body);
+    await this.legalService.recordForNewAccount(
+      body?.email,
+      body?.legal,
+      'SELLER_ONBOARDING',
+      legalRequestMeta(req),
+    );
+    return result;
   }
 
   /**
@@ -113,8 +127,20 @@ export class AuthController {
 
   @Post('buyer/register')
   @SkipGuard()
-  async registerBuyer(@Body() body: { name: string; email: string; password: string; phone?: string }) {
-    return this.authService.registerBuyer(body);
+  async registerBuyer(
+    @Body() body: { name: string; email: string; password: string; phone?: string; legal?: any },
+    @Req() req: any,
+  ) {
+    // `body.legal` carries the buyer's acceptance of the General Terms and Buyer Terms.
+    this.legalService.assertCovers('buyer', body?.legal);
+    const result = await this.authService.registerBuyer(body);
+    await this.legalService.recordForNewAccount(
+      body?.email,
+      body?.legal,
+      'REGISTRATION',
+      legalRequestMeta(req),
+    );
+    return result;
   }
 
   @Post('buyer/login')

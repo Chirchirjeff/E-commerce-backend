@@ -7,16 +7,21 @@ import {
   HttpCode,
   HttpStatus,
   Logger,
+  Req,
 } from '@nestjs/common';
 import { MpesaService } from './mpesa.service';
 import { InitiateStkPushDto } from './dto/create-mpesa.dto';
 import { SkipGuard } from '../auth/decorators/skip-guard.decorator';
+import { LegalService, legalRequestMeta } from '../legal/legal.service';
 
 @Controller('mpesa')
 export class MpesaController {
   private readonly logger = new Logger(MpesaController.name);
 
-  constructor(private readonly mpesaService: MpesaService) {}
+  constructor(
+    private readonly mpesaService: MpesaService,
+    private readonly legalService: LegalService,
+  ) {}
 
   /**
    * POST /mpesa/stk-push
@@ -30,8 +35,23 @@ export class MpesaController {
    */
   @Post('stk-push')
   @SkipGuard()
-  async initiateStkPush(@Body() dto: InitiateStkPushDto) {
-    return this.mpesaService.initiateStkPush(dto);
+  async initiateStkPush(@Body() dto: InitiateStkPushDto, @Req() req: any) {
+    // Refuse before charging when acceptance is enforced and missing.
+    this.legalService.assertCovers('buyer', dto.legal);
+    const result = await this.mpesaService.initiateStkPush(dto);
+    // Evidence of acceptance is keyed to the payment request, which links to
+    // the order (and to the buyer, when signed in) once payment is confirmed.
+    try {
+      await this.legalService.record({
+        reference: `checkout:${result.checkoutRequestId}`,
+        input: dto.legal,
+        defaultContext: 'CHECKOUT',
+        meta: legalRequestMeta(req),
+      });
+    } catch (error: any) {
+      this.logger.error(`Could not record legal acceptance at checkout: ${error?.message}`);
+    }
+    return result;
   }
 
   /**

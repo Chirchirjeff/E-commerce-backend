@@ -174,9 +174,12 @@ export class ProductLinksResolverController {
 
       const { product, linkId } = await this.productLinksService.resolveLinkByToken(
         token,
-        userAgent,
-        ipAddress?.toString(),
-        utmParams,
+        // `measure=0` is sent when the visitor has not allowed Measurement in
+        // their privacy preferences: the click is still counted, but without
+        // the browser user-agent, IP address or campaign tags.
+        req.query['measure'] === '0' ? undefined : userAgent,
+        req.query['measure'] === '0' ? undefined : ipAddress?.toString(),
+        req.query['measure'] === '0' ? undefined : utmParams,
       );
 
       return res.json({

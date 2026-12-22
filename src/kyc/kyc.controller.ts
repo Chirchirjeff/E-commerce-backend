@@ -19,7 +19,12 @@ import {
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { KycService } from './kyc.service';
-import { uploadImageToCloudinary, uploadRawToCloudinary } from '../lib/cloudinary';
+import {
+  uploadImageToCloudinary,
+  uploadRawToCloudinary,
+  privateDocumentStorageEnabled,
+} from '../lib/cloudinary';
+import { SignedDocumentUrlInterceptor } from './signed-document-url.interceptor';
 import { ALLOWED_IMAGE_MIME_TYPES, SIZE_LIMITS } from '../lib/image-sanitizer';
 
 const KYC_FOLDER = process.env.CLOUDINARY_FOLDER
@@ -41,6 +46,8 @@ import { RolesGuard } from '../auth//guards/roles.guard'; // Your existing guard
 import { Roles } from '../auth/decorators/roles.decorator';
 
 @Controller('kyc')
+// Stored document references are turned into short-lived signed links on the way out.
+@UseInterceptors(SignedDocumentUrlInterceptor)
 export class KycController {
   constructor(private readonly kycService: KycService) {}
 
@@ -84,9 +91,10 @@ export class KycController {
 
     // Route each file through the appropriate upload path.
     const uploadFile = (file: Express.Multer.File): Promise<string> =>
+      // Identity documents go to private storage when it is switched on.
       ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype)
-        ? uploadImageToCloudinary(file.buffer, KYC_FOLDER, SIZE_LIMITS.KYC_IMAGE)
-        : uploadRawToCloudinary(file.buffer, KYC_FOLDER, file.mimetype);
+        ? uploadImageToCloudinary(file.buffer, KYC_FOLDER, SIZE_LIMITS.KYC_IMAGE, { private: privateDocumentStorageEnabled() })
+        : uploadRawToCloudinary(file.buffer, KYC_FOLDER, file.mimetype, { private: privateDocumentStorageEnabled() });
 
     const [idFileUrl, businessLicenseUrl] = await Promise.all([
       uploadFile(files[0]),

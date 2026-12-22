@@ -19,6 +19,7 @@ import {
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { Throttle, SkipThrottle } from '@nestjs/throttler';
+import { GENERAL_THROTTLE, STRICT_THROTTLE } from './throttle.constants';
 import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
@@ -28,7 +29,13 @@ import { SkipGuard } from './decorators/skip-guard.decorator';
 import { ALLOWED_IMAGE_MIME_TYPES, SIZE_LIMITS } from '../lib/image-sanitizer';
 import { LegalService, legalRequestMeta } from '../legal/legal.service';
 
+/**
+ * Every route here is rate limited strictly by default (sign-in, codes and
+ * password resets are what an attacker hammers). Read-only profile routes
+ * that the apps call on each screen opt back in to the general limit.
+ */
 @Controller('auth')
+@Throttle(STRICT_THROTTLE)
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
@@ -186,6 +193,7 @@ export class AuthController {
 
   /** Get current seller profile — protected */
   @Get('me')
+  @Throttle(GENERAL_THROTTLE)
   async getSellerProfile(@Req() req: any) {
     return this.authService.getSellerProfile(req.user.id);
   }
@@ -201,6 +209,7 @@ export class AuthController {
 
   /** GET /auth/me/username-check?username=jane.doe — live availability. */
   @Get('me/username-check')
+  @Throttle(GENERAL_THROTTLE)
   async checkUsername(@Req() req: any, @Query('username') username: string) {
     return this.authService.checkUsername(req.user.id, username);
   }
@@ -333,6 +342,7 @@ export class AuthController {
 
   /** GET /auth/admin/me — protected, skip throttle (not a login endpoint) */
   @Get('admin/me')
+  @Throttle(GENERAL_THROTTLE)
   @UseGuards(JwtAuthGuard)
   @SkipThrottle()
   async getAdminProfile(@Req() req: any) {

@@ -47,12 +47,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     // Enhanced logging based on status code
     const logContext = {
       method: request.method,
-      url: request.url,
+      url: request.path,
       status,
       tenant,
-      body: request.body,
+      // The request body and query string are deliberately not logged: they
+      // carry passwords, one-time codes, phone numbers and tokens.
       params: request.params,
-      query: request.query,
       headers: {
         'user-agent': request.headers['user-agent'],
         'content-type': request.headers['content-type'],
@@ -62,25 +62,23 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     if (status >= 500) {
       this.logger.error(
-        `[${tenant}] ${request.method} ${request.url} - ${status}: ${messages[0]}`,
+        `[${tenant}] ${request.method} ${request.path} - ${status}: ${messages[0]}`,
         exception instanceof Error ? exception.stack : undefined
       );
       this.logger.debug(`Request details: ${JSON.stringify(logContext, null, 2)}`);
     } else if (status === 404) {
       // Special handling for 404s to help debug routing issues
       this.logger.warn(
-        `🔍 404 NOT FOUND: ${request.method} ${request.url}`
+        `🔍 404 NOT FOUND: ${request.method} ${request.path}`
       );
-      this.logger.warn(`   Available routes should include: POST /auth/admin/login`);
       this.logger.warn(`   Tenant: ${tenant}`);
-      this.logger.warn(`   Request body: ${JSON.stringify(request.body)}`);
       
       if (exception instanceof NotFoundException) {
         this.logger.warn(`   404 Reason: ${exception.message}`);
       }
     } else if (status >= 400) {
       this.logger.warn(
-        `[${tenant}] ${request.method} ${request.url} - ${status}: ${messages[0]}`
+        `[${tenant}] ${request.method} ${request.path} - ${status}: ${messages[0]}`
       );
       
       // Log validation errors in detail

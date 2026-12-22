@@ -12,27 +12,35 @@ import { LockoutService } from './lockout.service';
 import { PrismaModule } from '../prisma.module';
 import { EmailModule } from '../email/email.module';
 import { LegalModule } from '../legal/legal.module';
+import { jwtSecret } from './jwt-secret';
+import { GENERAL_THROTTLE } from './throttle.constants';
 
 @Module({
   imports: [
     PassportModule.register({ session: false }),
-    JwtModule.register({
-      secret: process.env.JWT_SECRET || 'your-secret-key',
-      signOptions: { expiresIn: '30m' },
+    // registerAsync so the secret is read at start-up (after .env is loaded)
+    // and a missing secret stops the API from booting. See jwt-secret.ts.
+    JwtModule.registerAsync({
+      useFactory: () => ({
+        secret: jwtSecret(),
+        signOptions: { expiresIn: '30m' },
+      }),
     }),
     /**
-     * IP-level rate limiting for the auth module.
+     * IP-level rate limiting.
      *
-     * Two tiers (both must pass for the request to proceed):
-     *   "burst"  — prevents sudden spikes: max 10 attempts per 60 s window
-     *   "hourly" — sustained-attack cap:   max 30 attempts per hour
+     * The guard registered below with APP_GUARD is GLOBAL in Nest: it covers
+     * every route in the API, not only this module. The defaults here are
+     * therefore the general limits, sized for normal browsing and payment
+     * polling. Sensitive routes opt in to STRICT_THROTTLE (the whole
+     * AuthController, starting a payment, guest order lookup).
      *
-     * These run server-side and cannot be bypassed from the browser.
+     * Two tiers, both of which must pass: "burst" (per minute) and "hourly".
      * They complement the per-account lockout in LockoutService.
      */
     ThrottlerModule.forRoot([
-      { name: 'burst',  ttl: 60_000,       limit: 10 },
-      { name: 'hourly', ttl: 3_600_000,    limit: 30 },
+      { name: 'burst', ...GENERAL_THROTTLE.burst },
+      { name: 'hourly', ...GENERAL_THROTTLE.hourly },
     ]),
     PrismaModule,
     EmailModule,
@@ -45,7 +53,7 @@ import { LegalModule } from '../legal/legal.module';
     JwtAuthGuard,
     PermissionsGuard,
     GoogleStrategy,
-    // Apply IP throttling to every route in this module.
+    // Global: applies to every route in the API (see the note above).
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
   exports: [

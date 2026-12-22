@@ -2,6 +2,7 @@ import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
+import { jwtSecret } from './jwt-secret';
 import { SKIP_GUARD_KEY, OPTIONAL_AUTH_KEY } from './decorators/skip-guard.decorator';
 
 declare global {
@@ -48,7 +49,7 @@ export class JwtAuthGuard implements CanActivate {
 
     try {
       const payload = await this.jwtService.verifyAsync(token, {
-        secret: process.env.JWT_SECRET || 'your-secret-key',
+        secret: jwtSecret(),
       });
       request.user = {
         id: payload.sub,

@@ -1,3 +1,4 @@
+jest.mock('file-type', () => ({ fileTypeFromBuffer: jest.fn() }));
 import { Test, TestingModule } from '@nestjs/testing';
 import { KycController } from './kyc.controller';
 import { KycService } from './kyc.service';
@@ -9,7 +10,9 @@ describe('KycController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [KycController],
       providers: [KycService],
-    }).compile();
+    })
+      .useMocker(() => ({}))
+      .compile();
 
     controller = module.get<KycController>(KycController);
   });

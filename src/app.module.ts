@@ -27,6 +27,7 @@ import { GpcImportModule } from './gpc-import/gpc-import.module';
 import { SystemDocsModule } from './system-docs/system-docs.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { LegalModule } from './legal/legal.module';
+import { DeliveryController } from './delivery/delivery.controller';
 
 @Module({
   imports: [
@@ -55,7 +56,7 @@ import { LegalModule } from './legal/legal.module';
     NotificationsModule,
     LegalModule,
   ],
-  controllers: [AppController, UploadsController],
+  controllers: [AppController, UploadsController, DeliveryController],
   providers: [
     AppService,
     {

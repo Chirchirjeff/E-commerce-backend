@@ -80,13 +80,13 @@ export class ProductsController {
 
   @Delete(':id')
   @RequirePermissions('can_manage_products')
-  async remove(@Param('id') id: string) {
-    return this.productsService.remove(id);
+  async remove(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.productsService.remove(id, user);
   }
 
   @Get(':id/can-delete')
   @RequirePermissions('can_manage_products')
-  async canDelete(@Param('id') id: string) {
-    return this.productsService.canDelete(id);
+  async canDelete(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.productsService.canDelete(id, user);
   }
 }

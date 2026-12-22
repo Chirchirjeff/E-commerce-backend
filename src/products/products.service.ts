@@ -3,6 +3,7 @@
 import {
   BadRequestException,
   Injectable,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { CreateProductDto } from './dto/create-product.dto';
@@ -45,6 +46,9 @@ export function normalizeProductSearchQuery(query: string): string {
     .trim()
     .replace(/\s+/g, ' ');
 }
+
+/** Orders paid through M-Pesa are stored as 'PAID'; 'SUCCESS' is kept for older rows. */
+const PAID_ORDER_STATUSES = ['PAID', 'SUCCESS'];
 
 @Injectable()
 export class ProductsService {
@@ -493,12 +497,8 @@ export class ProductsService {
   // product within the last 90 days. This prevents sellers from hiding
   // evidence of poor quality (bad reviews, order disputes) by deleting
   // the product.
-  async remove(id: string) {
-    const product = await this.prisma.client.product.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    if (!product) throw new NotFoundException('Product not found');
+  async remove(id: string, user: { id: string; isAdmin?: boolean }) {
+    await this.assertCanManageProduct(id, user);
 
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - 90);
@@ -508,7 +508,7 @@ export class ProductsService {
       where: {
         productId: id,
         order: {
-          paymentStatus: 'SUCCESS',
+          paymentStatus: { in: PAID_ORDER_STATUSES },
           createdAt: { gte: cutoff },
         },
       },
@@ -546,12 +546,11 @@ export class ProductsService {
    * Check whether a product can be deleted (no buyer actions in last 90 days).
    * Used by the seller dashboard to show a lock indicator.
    */
-  async canDelete(id: string): Promise<{ canDelete: boolean; reason?: string }> {
-    const product = await this.prisma.client.product.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    if (!product) throw new NotFoundException('Product not found');
+  async canDelete(
+    id: string,
+    user: { id: string; isAdmin?: boolean },
+  ): Promise<{ canDelete: boolean; reason?: string }> {
+    await this.assertCanManageProduct(id, user);
 
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - 90);
@@ -559,7 +558,7 @@ export class ProductsService {
     const recentOrder = await this.prisma.client.orderItem.findFirst({
       where: {
         productId: id,
-        order: { paymentStatus: 'SUCCESS', createdAt: { gte: cutoff } },
+        order: { paymentStatus: { in: PAID_ORDER_STATUSES }, createdAt: { gte: cutoff } },
       },
       select: { id: true },
     });
@@ -621,7 +620,7 @@ export class ProductsService {
       by: ['productId'],
       where: {
         productId: { in: ids },
-        order: { paymentStatus: 'SUCCESS' },
+        order: { paymentStatus: { in: PAID_ORDER_STATUSES } },
       },
       _sum: { quantity: true },
     });
@@ -732,6 +731,24 @@ export class ProductsService {
     }
 
     return category.id;
+  }
+
+  /**
+   * Throws unless the product exists and belongs to one of the caller's shops
+   * (administrators may manage any product).
+   */
+  private async assertCanManageProduct(
+    id: string,
+    user: { id: string; isAdmin?: boolean },
+  ) {
+    const product = await this.prisma.client.product.findUnique({
+      where: { id },
+      select: { shop: { select: { ownerId: true } } },
+    });
+    if (!product) throw new NotFoundException('Product not found');
+    if (!user?.id || (!user.isAdmin && product.shop.ownerId !== user.id)) {
+      throw new ForbiddenException('You can only manage products in your own shop');
+    }
   }
 
   private async getOwnedShopIds(userId: string) {

@@ -269,13 +269,7 @@ export class ShopLinksService {
       include: {
         shop: {
           include: {
-            owner: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-              },
-            },
+            // Owner name and login email are not public; see PUBLIC_SHOP_SELECT.
             _count: {
               select: { orders: true, products: true, reviews: true },
             },
@@ -303,13 +297,7 @@ export class ShopLinksService {
     const shop = await this.client.shop.findUnique({
       where: { slug: tokenOrSlug },
       include: {
-        owner: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
-        },
+            // Owner name and login email are not public; see PUBLIC_SHOP_SELECT.
         _count: {
           select: { orders: true, products: true, reviews: true },
         },

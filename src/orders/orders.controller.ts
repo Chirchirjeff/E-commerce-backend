@@ -10,6 +10,8 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { SkipGuard, OptionalAuth } from '../auth/decorators/skip-guard.decorator';
 import { PrismaService } from '../prisma.service';
 import { UpdateDeliveryDto } from './dto/update-order.dto';
+import { Throttle } from '@nestjs/throttler';
+import { STRICT_THROTTLE } from '../auth/throttle.constants';
 
 @Controller('orders')
 @UseGuards(PermissionsGuard)
@@ -138,6 +140,7 @@ export class OrdersController {
    */
   @Post('public/lookup')
   @SkipGuard()
+  @Throttle(STRICT_THROTTLE) // the phone number is the proof; do not allow guessing
   @HttpCode(HttpStatus.OK)
   async lookup(@Body() body: { orderNumber: string; phone: string }) {
     return this.ordersService.lookupForGuest(body?.orderNumber, body?.phone);
@@ -207,12 +210,14 @@ export class OrdersController {
   /**
    * PATCH /orders/:id/delivery
    *
-   * Skips JWT guard entirely so both authenticated and guest buyers can call it.
+   * Sign-in is optional so both authenticated and guest buyers can call it.
+   * (It must be OptionalAuth, not SkipGuard: SkipGuard never reads the token,
+   * so a signed-in buyer was treated as a guest and refused.)
    * - Authenticated: service validates buyerId ownership.
    * - Guest: service validates trackingToken in body against the order record.
    */
   @Patch(':id/delivery')
-  @SkipGuard()
+  @OptionalAuth()
   async updateDelivery(
     @Param('id') id: string,
     @Body() dto: UpdateDeliveryDto & { trackingToken?: string },

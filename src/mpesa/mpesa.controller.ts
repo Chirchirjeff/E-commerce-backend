@@ -11,7 +11,9 @@ import {
 } from '@nestjs/common';
 import { MpesaService } from './mpesa.service';
 import { InitiateStkPushDto } from './dto/create-mpesa.dto';
-import { SkipGuard } from '../auth/decorators/skip-guard.decorator';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
+import { SkipGuard, OptionalAuth } from '../auth/decorators/skip-guard.decorator';
+import { STRICT_THROTTLE } from '../auth/throttle.constants';
 import { LegalService, legalRequestMeta } from '../legal/legal.service';
 
 @Controller('mpesa')
@@ -26,19 +28,23 @@ export class MpesaController {
   /**
    * POST /mpesa/stk-push
    *
-   * Public endpoint — no account required.
-   * Initiates an STK push to the buyer's phone. The order is created later
-   * inside the callback once Safaricom confirms payment.
+   * No account required. A session token is optional: when one is sent, the
+   * order is linked to that buyer. The amount is recomputed on the server (see
+   * MpesaService.priceOrder); a request whose amount differs gets a 409 with
+   * the correct total. The order is created once Safaricom confirms payment.
    *
    * Body: { phoneNumber, amount, orderPayload }
    * Returns: { checkoutRequestId, merchantRequestId, responseDescription, orderNumber }
    */
   @Post('stk-push')
-  @SkipGuard()
+  @OptionalAuth()
+  @Throttle(STRICT_THROTTLE)
   async initiateStkPush(@Body() dto: InitiateStkPushDto, @Req() req: any) {
     // Refuse before charging when acceptance is enforced and missing.
     this.legalService.assertCovers('buyer', dto.legal);
-    const result = await this.mpesaService.initiateStkPush(dto);
+    // Administrators are not buyers; only a buyer account is linked to the order.
+    const buyerId: string | null = req.user?.id && !req.user.isAdmin ? req.user.id : null;
+    const result = await this.mpesaService.initiateStkPush(dto, buyerId);
     // Evidence of acceptance is keyed to the payment request, which links to
     // the order (and to the buyer, when signed in) once payment is confirmed.
     try {
@@ -68,20 +74,30 @@ export class MpesaController {
   }
 
   /**
-   * POST /mpesa/callback
+   * POST /mpesa/callback/:token   (current)
+   * POST /mpesa/callback          (only while MPESA_CALLBACK_SECRET is unset)
    *
-   * Public endpoint — Safaricom posts the payment result here.
-   * Always returns HTTP 200 with a success acknowledgement immediately;
-   * actual processing happens asynchronously.
+   * Safaricom posts the payment result here. Always answers HTTP 200 straight
+   * away; processing happens afterwards. The body is never trusted on its
+   * own: MpesaService confirms the outcome with Safaricom before acting.
+   *
+   * Not rate limited: every callback comes from a few Safaricom addresses.
    */
-  @Post('callback')
+  @Post(['callback', 'callback/:token'])
   @SkipGuard()
+  @SkipThrottle()
   @HttpCode(HttpStatus.OK)
-  async handleCallback(@Body() body: any) {
-    this.logger.log('M-Pesa callback received');
-    this.mpesaService.handleCallback(body).catch((err) => {
-      this.logger.error('Callback processing error', err?.message);
-    });
+  async handleCallback(@Body() body: any, @Param('token') token?: string) {
+    const authorised = this.mpesaService.isCallbackAuthorised(token);
+    if (!authorised) {
+      // Same reply as a genuine callback, so a prober learns nothing.
+      this.logger.warn('M-Pesa callback rejected: missing or wrong callback secret');
+    } else {
+      this.logger.log('M-Pesa callback received');
+      this.mpesaService.handleCallback(body, true).catch((err) => {
+        this.logger.error(`Callback processing error: ${err?.message}`);
+      });
+    }
 
     return {
       ResultCode: 0,

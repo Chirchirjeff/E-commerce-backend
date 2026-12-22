@@ -9,7 +9,9 @@ describe('MpesaController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [MpesaController],
       providers: [MpesaService],
-    }).compile();
+    })
+      .useMocker(() => ({}))
+      .compile();
 
     controller = module.get<MpesaController>(MpesaController);
   });

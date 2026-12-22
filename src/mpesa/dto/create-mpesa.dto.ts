@@ -9,6 +9,11 @@ import {
   ValidateNested,
   Matches,
   Min,
+  Max,
+  IsInt,
+  ArrayMinSize,
+  ArrayMaxSize,
+  MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { LegalAcceptanceDto } from '../../legal/dto/legal.dto';
@@ -20,10 +25,15 @@ export class OrderItemPayloadDto {
   @IsNotEmpty()
   productId: string;
 
-  @IsNumber()
+  @IsInt()
   @Min(1)
+  @Max(1000)
   quantity: number;
 
+  /**
+   * The unit price the buyer was shown. Informational only: the server looks
+   * the price up in the database and never charges this value.
+   */
   @IsNumber()
   @IsPositive()
   price: number;
@@ -64,7 +74,20 @@ export class OrderPayloadDto {
   @IsNotEmpty()
   shopId: string;
 
+  /**
+   * Chosen pickup station (see GET /delivery/pickup-stations). The delivery
+   * fee comes from the server's list for this id. Optional so that clients
+   * released before this field existed keep working: for them the station is
+   * recognised from deliveryAddress.
+   */
+  @IsString()
+  @IsOptional()
+  @MaxLength(64)
+  pickupStationId?: string | null;
+
   @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
   @ValidateNested({ each: true })
   @Type(() => OrderItemPayloadDto)
   items: OrderItemPayloadDto[];
@@ -74,9 +97,9 @@ export class OrderPayloadDto {
   total: number;
 
   /**
-   * Optional: authenticated buyer's userId.
-   * When present, the Order is linked to their account so they can view
-   * order history and track without needing the tracking token.
+   * Accepted for backward compatibility and IGNORED. The order is linked to
+   * the account that is signed in when the payment is started (taken from the
+   * session token), so a caller cannot attach an order to someone else.
    */
   @IsString()
   @IsOptional()
@@ -98,7 +121,11 @@ export class InitiateStkPushDto {
   })
   phoneNumber: string;
 
-  /** Amount to charge — must be a positive integer (Daraja requires whole KES) */
+  /**
+   * The total the buyer was shown. The server recomputes the total from the
+   * product prices and the delivery fee and refuses the request if this value
+   * differs, so the buyer is never charged an amount they did not see.
+   */
   @IsNumber()
   @IsPositive()
   amount: number;

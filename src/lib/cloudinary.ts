@@ -30,16 +30,82 @@ cloudinary.config({
 function streamToCloudinary(
   buffer: Buffer,
   options: import('cloudinary').UploadApiOptions,
-): Promise<{ secure_url: string; public_id: string }> {
+): Promise<{ secure_url: string; public_id: string; format?: string }> {
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(options, (error, result) => {
       if (error || !result) {
         return reject(error ?? new Error('Cloudinary upload failed'));
       }
-      resolve({ secure_url: result.secure_url, public_id: result.public_id });
+      resolve({ secure_url: result.secure_url, public_id: result.public_id, format: result.format });
     });
     stream.end(buffer);
   });
+}
+
+// ─── Private documents (identity documents, licences) ────────────────────────
+//
+// A normal Cloudinary upload gets a public address: anyone holding the link
+// can open the file, for ever. That is wrong for identity documents.
+//
+// With `private: true` the file is stored with Cloudinary's "authenticated"
+// delivery type, which has no public address. Instead of a URL, the upload
+// returns a reference of the form
+//
+//     cld-private:<resource_type>:<format>:<public_id>
+//
+// which is what gets saved in the database. When an authorised person needs to
+// see the document, signedDocumentUrl() turns the reference into a download
+// link signed with the API secret that stops working after a few minutes.
+//
+// Switched on with KYC_PRIVATE_STORAGE=true. Left off, uploads behave exactly
+// as before. See docs/go-live-hardening.md before enabling it.
+
+export const PRIVATE_REF_PREFIX = 'cld-private:';
+
+export function privateDocumentStorageEnabled(): boolean {
+  return process.env.KYC_PRIVATE_STORAGE === 'true';
+}
+
+export function isPrivateRef(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith(PRIVATE_REF_PREFIX);
+}
+
+function privateRef(resourceType: string, format: string | undefined, publicId: string): string {
+  return `${PRIVATE_REF_PREFIX}${resourceType}:${format ?? ''}:${publicId}`;
+}
+
+/**
+ * A short-lived, signed download link for a private document reference.
+ * Anything that is not a private reference (an older public URL) is returned
+ * unchanged.
+ */
+export function signedDocumentUrl(ref: string, ttlSeconds = 300): string {
+  if (!isPrivateRef(ref)) return ref;
+  const [resourceType, format, ...rest] = ref.slice(PRIVATE_REF_PREFIX.length).split(':');
+  const publicId = rest.join(':');
+  return cloudinary.utils.private_download_url(publicId, format, {
+    resource_type: resourceType,
+    type: 'authenticated',
+    expires_at: Math.floor(Date.now() / 1000) + ttlSeconds,
+    attachment: false,
+  });
+}
+
+/**
+ * Walk a response object and replace every private document reference with a
+ * signed link. Dates, numbers and everything else pass through untouched.
+ */
+export function withSignedDocumentUrls<T>(value: T, depth = 0): T {
+  if (isPrivateRef(value)) return signedDocumentUrl(value) as unknown as T;
+  if (depth > 6 || value === null || typeof value !== 'object' || value instanceof Date) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => withSignedDocumentUrls(item, depth + 1)) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = withSignedDocumentUrls(item, depth + 1);
+  }
+  return out as T;
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -59,13 +125,15 @@ export async function uploadImageToCloudinary(
   buffer: Buffer,
   folder: string,
   sizeLimit: number = SIZE_LIMITS.IMAGE,
+  options: { private?: boolean } = {},
 ): Promise<string> {
   // Sanitize: magic-byte check → re-encode → UUID filename
   const sanitized = await sanitizeImage(buffer, sizeLimit);
 
-  const { secure_url } = await streamToCloudinary(sanitized.buffer, {
+  const { secure_url, public_id, format } = await streamToCloudinary(sanitized.buffer, {
     folder,
     resource_type: 'image',
+    ...(options.private ? { type: 'authenticated' } : {}),
     // Use the UUID as the public_id so the name stored in Cloudinary is never
     // derived from client input.  Strip the extension — Cloudinary appends it.
     public_id: sanitized.filename.replace(/\.[^.]+$/, ''),
@@ -75,7 +143,7 @@ export async function uploadImageToCloudinary(
     overwrite: false,
   });
 
-  return secure_url;
+  return options.private ? privateRef('image', format, public_id) : secure_url;
 }
 
 /**
@@ -127,18 +195,21 @@ export async function uploadRawToCloudinary(
   buffer: Buffer,
   folder: string,
   mimetype: string,
+  options: { private?: boolean } = {},
 ): Promise<string> {
   const { randomUUID } = await import('crypto');
   const resourceType = mimetype.startsWith('video/') ? 'video' : 'raw';
 
-  const { secure_url } = await streamToCloudinary(buffer, {
+  const { secure_url, public_id } = await streamToCloudinary(buffer, {
     folder,
     resource_type: resourceType,
+    ...(options.private ? { type: 'authenticated' } : {}),
     public_id: randomUUID(),
     overwrite: false,
   });
 
-  return secure_url;
+  // Raw files have no separate format: the public_id is the whole name.
+  return options.private ? privateRef(resourceType, '', public_id) : secure_url;
 }
 
 /**

@@ -40,12 +40,21 @@ async function bootstrap() {
   // Global logging interceptor for all requests
   app.useGlobalInterceptors(new LoggingInterceptor());
 
-  // Middleware to add CORS headers to static files
+  // Do not advertise the framework.
+  app.disable('x-powered-by');
+
+  // Baseline security headers for every response. This is a JSON API, so the
+  // set is small; no dependency (helmet) is needed for it.
+  // Note: there is deliberately no `Access-Control-Allow-Origin: *` here any
+  // more. Cross-origin access is decided only by the allow-list below.
   app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type');
-    res.header('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 

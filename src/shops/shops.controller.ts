@@ -5,8 +5,9 @@ import { SellerCollectionsService } from '../seller-collections/seller-collectio
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { SkipGuard } from '../auth/decorators/skip-guard.decorator';
+import { SkipGuard, OptionalAuth } from '../auth/decorators/skip-guard.decorator';
 import { CreateShopLinkDto } from './dto/create-shop-link.dto';
+import { CreateShopDto } from './dto/create-shop.dto';
 
 @Controller('shops')
 @UseGuards(PermissionsGuard)
@@ -17,12 +18,22 @@ export class ShopsController {
     private readonly collectionsService: SellerCollectionsService,
   ) {}
 
+  /**
+   * Public shop directory. Anyone may list shops, but only an administrator
+   * receives the owner's name and login email, the contact details and the
+   * verification notes. Everyone else gets the public profile.
+   */
   @Get()
-  @SkipGuard()
-  async findAll(@Query('limit') limit?: string, @Query('page') page?: string) {
+  @OptionalAuth()
+  async findAll(
+    @CurrentUser() user: any,
+    @Query('limit') limit?: string,
+    @Query('page') page?: string,
+  ) {
     return this.shopsService.findAll(
       limit ? parseInt(limit) : 10,
       page ? parseInt(page) : 1,
+      user,
     );
   }
 
@@ -36,7 +47,7 @@ export class ShopsController {
   }
 
   @Post()
-  async create(@Body() createShopDto: any, @CurrentUser() user: any) {
+  async create(@Body() createShopDto: CreateShopDto, @CurrentUser() user: any) {
     return this.shopsService.create(createShopDto, user.id);
   }
 
@@ -149,8 +160,10 @@ export class ShopsController {
   // DYNAMIC :id ROUTES (AFTER SPECIFIC ROUTES)
   // ========================================
 
+  /** Sales figures: the shop's owner or an administrator only. */
   @Get(':id/stats')
-  async getStats(@Param('id') id: string) {
+  async getStats(@Param('id') id: string, @CurrentUser() user: any) {
+    await this.shopsService.assertCanManage(id, user);
     return this.shopsService.getShopStats(id);
   }
 
@@ -177,22 +190,25 @@ export class ShopsController {
     return this.collectionsService.findPublicByShop(shopId);
   }
 
+  /** Full record for the owner or an administrator; public profile otherwise. */
   @Get(':id')
-  async findOne(@Param('id') id: string) {
-    return this.shopsService.findOne(id);
+  async findOne(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.shopsService.findOne(id, user);
   }
 
   @Put(':id')
   @RequirePermissions('can_manage_shops')
-  async update(@Param('id') id: string, @Body() updateShopDto: any) {
-    return this.shopsService.update(id, updateShopDto);
+  async update(@Param('id') id: string, @Body() updateShopDto: any, @CurrentUser() user: any) {
+    return this.shopsService.update(id, updateShopDto, user);
   }
 
   /**
    * Partial update — used by use-shop.ts useUpdateShop mutation.
+   * Only the shop's owner (or an administrator) may change it, and only the
+   * profile fields listed in ShopsService.update are applied.
    */
   @Patch(':id')
-  async partialUpdate(@Param('id') id: string, @Body() updateShopDto: any, @Req() req: any) {
-    return this.shopsService.update(id, updateShopDto);
+  async partialUpdate(@Param('id') id: string, @Body() updateShopDto: any, @CurrentUser() user: any) {
+    return this.shopsService.update(id, updateShopDto, user);
   }
 }

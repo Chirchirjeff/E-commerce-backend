@@ -1,7 +1,36 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { CreateShopDto } from './dto/create-shop.dto';
 import { UpdateShopDto } from './dto/update-shop.dto';
+
+/** The signed-in caller as set on the request by JwtAuthGuard (null for guests). */
+type Caller = { id?: string; isAdmin?: boolean } | null | undefined;
+
+/**
+ * What anyone may see about a shop. Deliberately excludes the owner's name and
+ * login email, the contact email and phone, and the verification notes.
+ */
+const PUBLIC_SHOP_SELECT = {
+  id: true,
+  name: true,
+  businessDescription: true,
+  businessLogo: true,
+  coverPhoto: true,
+  slug: true,
+  verificationStatus: true,
+  createdAt: true,
+  _count: { select: { products: true, reviews: true } },
+} as const;
+
+/** The only fields a seller (or an admin) may change through the shop endpoints. */
+const EDITABLE_SHOP_FIELDS = [
+  'name',
+  'businessDescription',
+  'businessLogo',
+  'coverPhoto',
+  'contactEmail',
+  'contactPhone',
+] as const;
 
 @Injectable()
 export class ShopsService {
@@ -10,6 +39,21 @@ export class ShopsService {
   // Get the Prisma client instance
   private get client() {
     return this.prisma.client;
+  }
+
+  /**
+   * Throws unless the caller owns the shop or is an administrator.
+   * Used by every endpoint that reads private figures or changes a shop.
+   */
+  async assertCanManage(shopId: string, user: Caller) {
+    const shop = await this.client.shop.findUnique({
+      where: { id: shopId },
+      select: { ownerId: true },
+    });
+    if (!shop) throw new NotFoundException(`Shop with ID ${shopId} not found`);
+    if (!user?.id || (!user.isAdmin && shop.ownerId !== user.id)) {
+      throw new ForbiddenException('You can only manage your own shop');
+    }
   }
 
   async create(createShopDto: CreateShopDto, userId: string) {
@@ -21,7 +65,11 @@ export class ShopsService {
 
     return this.client.shop.create({
       data: {
-        ...createShopDto,
+        // Only the profile fields: never ownerId or verificationStatus.
+        name: createShopDto.name,
+        businessDescription: createShopDto.businessDescription,
+        businessLogo: createShopDto.businessLogo,
+        coverPhoto: createShopDto.coverPhoto,
         slug,
         ownerId: userId,
       },
@@ -37,29 +85,33 @@ export class ShopsService {
     });
   }
 
-  async findAll(limit: number = 10, page: number = 1) {
+  async findAll(limit: number = 10, page: number = 1, user?: Caller) {
+    // Guard against NaN and unbounded page sizes from the query string.
+    limit = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 100) : 10;
+    page = Number.isFinite(page) ? Math.max(Math.trunc(page), 1) : 1;
     const skip = (page - 1) * limit;
+    const isAdmin = !!user?.isAdmin;
 
+    // Administrators get the full record; the public gets the profile only.
     const [shops, total] = await Promise.all([
-      this.client.shop.findMany({
-        take: limit,
-        skip,
-        include: {
-          _count: {
-            select: { orders: true, products: true, reviews: true },
-          },
-          owner: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
+      isAdmin
+        ? this.client.shop.findMany({
+            take: limit,
+            skip,
+            include: {
+              _count: {
+                select: { orders: true, products: true, reviews: true },
+              },
+              owner: { select: { id: true, name: true, email: true } },
             },
-          },
-        },
-        orderBy: {
-          createdAt: 'desc',
-        },
-      }),
+            orderBy: { createdAt: 'desc' },
+          })
+        : this.client.shop.findMany({
+            take: limit,
+            skip,
+            select: PUBLIC_SHOP_SELECT,
+            orderBy: { createdAt: 'desc' },
+          }),
       this.client.shop.count(),
     ]);
 
@@ -189,7 +241,19 @@ export class ShopsService {
     return shop;
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user?: Caller) {
+    // A signed-in buyer or another seller sees the public profile only.
+    if (user !== undefined) {
+      const ownerRow = await this.client.shop.findUnique({
+        where: { id },
+        select: { ownerId: true },
+      });
+      if (!ownerRow) throw new NotFoundException(`Shop with ID ${id} not found`);
+      if (!user?.isAdmin && ownerRow.ownerId !== user?.id) {
+        return this.client.shop.findUnique({ where: { id }, select: PUBLIC_SHOP_SELECT });
+      }
+    }
+
     const shop = await this.client.shop.findUnique({
       where: { id },
       include: {
@@ -250,11 +314,24 @@ export class ShopsService {
     });
   }
 
-  async update(id: string, updateShopDto: UpdateShopDto) {
+  async update(id: string, updateShopDto: UpdateShopDto, user: Caller) {
+    await this.assertCanManage(id, user);
+
+    // Apply only known profile fields. The request body is not trusted:
+    // without this, a caller could set ownerId or verificationStatus.
+    const data: Record<string, string> = {};
+    for (const field of EDITABLE_SHOP_FIELDS) {
+      const value = (updateShopDto as Record<string, unknown>)?.[field];
+      if (typeof value === 'string') data[field] = value;
+    }
+    if (data.name !== undefined && data.name.trim().length < 3) {
+      throw new BadRequestException('Shop name must be at least 3 characters');
+    }
+
     // If name is being updated, regenerate slug
     let slug: string | undefined;
-    if (updateShopDto.name) {
-      slug = updateShopDto.name
+    if (data.name) {
+      slug = data.name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '');
@@ -263,7 +340,7 @@ export class ShopsService {
     return this.client.shop.update({
       where: { id },
       data: {
-        ...updateShopDto,
+        ...data,
         ...(slug && { slug }),
       },
       include: {

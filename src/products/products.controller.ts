@@ -52,7 +52,9 @@ export class ProductsController {
     return this.productsService.search(query);
   }
 
+  // Public: a shared product link must open for visitors who are not signed in.
   @Get(':id')
+  @SkipGuard()
   async findOne(@Param('id') id: string) {
     return this.productsService.findOne(id);
   }

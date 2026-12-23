@@ -51,6 +51,31 @@ export class ProductLinksResolverController {
   }
 
   /**
+   * PROTECTED: Get the product's share link, creating it on first use
+   * POST /product-links/:productId/share
+   */
+  @Post(':productId/share')
+  @UseGuards(JwtAuthGuard)
+  async getOrCreateShareLink(
+    @Param('productId') productId: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.productLinksService.getOrCreateShareLink(productId, user.id);
+  }
+
+  /**
+   * PUBLIC: Product summary for a link, for link previews
+   * GET /product-links/preview/:token
+   *
+   * Does not record a visit.
+   */
+  @Get('preview/:token')
+  @SkipGuard()
+  async getLinkPreview(@Param('token') token: string) {
+    return this.productLinksService.getLinkPreview(token);
+  }
+
+  /**
    * PROTECTED: Get all links for a product
    * GET /product-links/product/:productId
    */

@@ -375,7 +375,21 @@ export class ProductsService {
       include: {
         category: true,
         marketplaceCategory: true,
-        shop: true,
+        // This is a public endpoint (shared product links open it without
+        // signing in): expose only the shop's storefront fields, never its
+        // owner, contact details or verification notes.
+        shop: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            businessDescription: true,
+            businessLogo: true,
+            coverPhoto: true,
+            verificationStatus: true,
+            createdAt: true,
+          },
+        },
         attributeValues: {
           include: { attribute: true },
         },

@@ -38,6 +38,15 @@ export interface ProductLinkAnalyticsDto extends ProductLinkResponseDto {
   };
 }
 
+/** Shop fields exposed through the public link resolver. */
+const PUBLIC_LINK_SHOP_SELECT = {
+  id: true,
+  name: true,
+  slug: true,
+  businessLogo: true,
+  verificationStatus: true,
+} as const;
+
 @Injectable()
 export class ProductLinksService {
   constructor(private prisma: PrismaService) {}
@@ -83,6 +92,80 @@ export class ProductLinksService {
     });
 
     return this.formatProductLinkResponse(productLink);
+  }
+
+  /**
+   * Return the product's share link, creating it the first time.
+   *
+   * The seller dashboard calls this from its "Share" button, so pressing the
+   * button repeatedly keeps handing back the same link (and its click count)
+   * instead of minting a new token on every press.
+   */
+  async getOrCreateShareLink(
+    productId: string,
+    userId: string,
+  ): Promise<ProductLinkResponseDto> {
+    const product = await this.client.product.findUnique({
+      where: { id: productId },
+      include: { shop: { select: { ownerId: true } } },
+    });
+
+    if (!product) {
+      throw new NotFoundException(`Product with ID ${productId} not found`);
+    }
+
+    if (product.shop.ownerId !== userId) {
+      throw new ForbiddenException('You do not own this product');
+    }
+
+    const existing = await this.client.productLink.findFirst({
+      where: { productId, isActive: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (existing) return this.formatProductLinkResponse(existing);
+
+    const created = await this.client.productLink.create({
+      data: {
+        productId,
+        token: crypto.randomUUID(),
+        title: `Share: ${product.name}`.slice(0, 120),
+        source: 'seller_share',
+      },
+    });
+
+    return this.formatProductLinkResponse(created);
+  }
+
+  /**
+   * Public, read-only summary of the product behind a link. Used to build the
+   * link preview (title, image, price) that chat and social apps show. Does
+   * NOT count as a visit: preview crawlers are not buyers.
+   */
+  async getLinkPreview(token: string) {
+    const link = await this.client.productLink.findUnique({
+      where: { token },
+      select: {
+        isActive: true,
+        product: {
+          select: {
+            id: true,
+            name: true,
+            description: true,
+            price: true,
+            salePrice: true,
+            thumbnailUrl: true,
+            images: true,
+            shop: { select: { name: true, slug: true } },
+          },
+        },
+      },
+    });
+
+    if (!link || !link.isActive) {
+      throw new NotFoundException('Product link not found or is inactive');
+    }
+
+    return link.product;
   }
 
   /**
@@ -310,7 +393,9 @@ export class ProductLinksService {
       include: {
         product: {
           include: {
-            shop: true,
+            // Public endpoint: only the shop fields the storefront needs to
+            // open the product inside its shop (never contact or owner data).
+            shop: { select: PUBLIC_LINK_SHOP_SELECT },
             marketplaceCategory: true,
           },
         },
